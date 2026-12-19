@@ -7,20 +7,22 @@ namespace pgui
 // Palette "Kykeon" (provvisoria: da allineare alla copertina dell'album)
 namespace col
 {
-    const juce::Colour bg     { 0xff0e0a12 };
-    const juce::Colour panel  { 0xff1a1222 };
-    const juce::Colour cell   { 0xff231830 };
-    const juce::Colour edge   { 0xff3a2a48 };
+    const juce::Colour bg     { 0xff0f0b16 };
+    const juce::Colour panel  { 0xff1b1428 };
+    const juce::Colour cell   { 0xff261d36 };
+    const juce::Colour edge   { 0xff3d2f55 };
     const juce::Colour gold   { 0xffe8b84a };
     const juce::Colour wheat  { 0xffe6d3a0 };
-    const juce::Colour text   { 0xfff2e8d0 };
-    const juce::Colour dim    { 0xff9a8aa8 };
-    const juce::Colour red    { 0xffc4344f };
-    const juce::Colour violet { 0xff8a55e0 };
-    const juce::Colour teal   { 0xff3ccfc0 };
+    const juce::Colour text   { 0xfff4ecdc };
+    const juce::Colour dim    { 0xff9d8fb3 };
+    const juce::Colour red    { 0xffd2405c };
+    const juce::Colour violet { 0xff9660ea };
+    const juce::Colour teal   { 0xff3fd6c6 };
+    const juce::Colour pink   { 0xfff5a0be };
 }
 juce::Colour laneColour (int fx);
-juce::Font pixFont (float h, bool bold = true);
+juce::Font uiFont (float h, bool bold = true);
+void drawSprite (juce::Graphics& g, const char* const* rows, int numRows, float x, float y, float px, bool blink = false);
 
 class Look : public juce::LookAndFeel_V4
 {
@@ -72,11 +74,10 @@ private:
     std::unique_ptr<APVTS::ButtonAttachment> att;
 };
 
-// pannello con titolo e una riga di controlli
 class Panel : public juce::Component
 {
 public:
-    Panel (const juce::String& title, juce::Colour accent) : title (title), accent (accent) {}
+    Panel (const juce::String& t, juce::Colour a) : title (t), accent (a) {}
     template <class T, class... Args>
     T* add (Args&&... args)
     {
@@ -86,14 +87,17 @@ public:
         items.push_back (std::move (c));
         return raw;
     }
-    void setTitle (const juce::String& t, juce::Colour a) { title = t; accent = a; repaint(); }
+    void addGap() { gaps.push_back ((int) items.size()); }
     void paint (juce::Graphics&) override;
     void resized() override;
-    int maxCellWidth = 96;
+    int maxCellWidth = 88;
+    juce::String subtitle;
 private:
     juce::String title;
     juce::Colour accent;
     std::vector<std::unique_ptr<juce::Component>> items;
+    std::vector<int> gaps;
+    std::vector<juce::Rectangle<int>> separators;
 };
 
 class SeqGrid : public juce::Component, private juce::Timer
@@ -103,15 +107,19 @@ public:
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override { paintMode = 0; }
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override { hoverLane = hoverStep = -1; }
     std::function<void (int)> onSelectLane;
     int selectedLane = 0;
 private:
     void timerCallback() override { repaint(); }
     bool cellAt (juce::Point<int> pos, int& lane, int& step) const;
-    juce::Rectangle<int> gridArea() const;
+    juce::Rectangle<float> gridArea() const;
     PsyGlitchProcessor& proc;
-    int paintValue = -2; // -2 = nessun drag
-    static constexpr int labelW = 128, headerH = 18;
+    int paintMode = 0; // 1 = disegna, -1 = cancella
+    int hoverLane = -1, hoverStep = -1, dragLane = 0;
+    static constexpr int labelW = 136, headerH = 20;
 };
 
 class Visual : public juce::Component, private juce::Timer
@@ -125,6 +133,18 @@ private:
     PsyGlitchProcessor& proc;
     std::vector<float> beatData;
     float displayGain = 1.0f;
+};
+
+// box con la ragazza chibi, i maialini e il fumetto con gli effetti attivi
+class Mascots : public juce::Component, private juce::Timer
+{
+public:
+    explicit Mascots (PsyGlitchProcessor& p) : proc (p) { startTimerHz (24); }
+    void paint (juce::Graphics&) override;
+private:
+    void timerCallback() override { ++frame; repaint(); }
+    PsyGlitchProcessor& proc;
+    int frame = 0;
 };
 } // namespace pgui
 
@@ -145,13 +165,15 @@ private:
     pgui::Look look;
     pgui::Visual visual;
     pgui::SeqGrid grid;
+    pgui::Mascots mascots;
     pgui::Panel globalPanel { "GLOBAL", pgui::col::gold };
     std::vector<std::unique_ptr<pgui::Panel>> fxPanels;
     juce::TextButton patBtn[4] { juce::TextButton ("A"), juce::TextButton ("B"), juce::TextButton ("C"), juce::TextButton ("D") };
-    juce::TextButton randomBtn { "RANDOM" }, clearBtn { "CLEAR" }, copyBtn { "COPY" }, pasteBtn { "PASTE" };
+    juce::TextButton randomBtn { "RANDOM" }, layerBtn { "+LAYER" }, clearBtn { "CLEAR" }, copyBtn { "COPY" }, pasteBtn { "PASTE" };
     juce::TextButton scopeBtn { "SCOPE" }, waveBtn { "WAVE" };
-    int clipboard[pg::kMaxSteps];
+    uint32_t clipboard[pg::kMaxSteps] {};
     bool hasClipboard = false;
+    int beatFrame = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PsyGlitchEditor)
 };

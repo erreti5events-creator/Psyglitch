@@ -1,19 +1,25 @@
-# PsyGlitch v0.1 - break machine (grafica Kykeon)
+# PsyGlitch v0.2 - break machine (grafica Kykeon)
 
 Multi-effetto a step sequencer per kick + basso, per i break della psytrance hi-tech.
-Si sincronizza al tempo di Cubase. Uscita pulita con limiter trasparente (-0.3 dBFS, 1.5 ms di lookahead compensato).
+Sincronizzato al tempo di Cubase. Uscita pulita con limiter trasparente (-0.3 dBFS, lookahead 1.5 ms compensato).
 
-## Uso
-1. Mettilo come insert sulla traccia (o sul gruppo) kick + basso.
-2. Disegna i blocchi nella griglia: ogni riga e' un effetto, ogni colonna uno step. Click = aggiungi/togli, trascina per dipingere.
-3. Step consecutivi dello stesso effetto diventano un blocco unico (TIE): un retrigger su 4 step e' un'unica ripetizione lunga.
-4. Pattern A-D: puoi automatizzare il parametro "Pattern" in Cubase per cambiare break durante il brano.
-5. LIVE FX: forza un effetto su tutto finche' resta attivo, ottimo da automatizzare per i break a mano.
+## Novita' v0.2
+- Piu' effetti contemporaneamente: ogni effetto ha la sua lane; quelli attivi nello stesso step
+  lavorano in serie, dall'alto in basso (Retrigger > Shuffler > Stretcher > ... > Echo).
+- Retrigger stile Glitch 2: Timing (Free/Even/Triplet/Dotted), Initial/Final Speed, Transition, Decay, Pitch.
+- Shuffler stile Glitch 2: Timing, Min/Max Time, Range, Shuffle, Repeat, Reverse.
+- Stretcher stile Glitch 2: Speed, Grain Size, Jitter, Smoothing, GM Depth/Attack/Release (+ modo Tape).
+- Retrigger, Shuffler e Stretcher hanno filtro (LP/HP/BP/BS, Freq, Q) e mixer (Mix, Pan, Volume).
+- RANDOM = un effetto alla volta; +LAYER = aggiunge uno strato sopra (piu' effetti insieme).
 
-## Effetti
-Retrigger, Shuffler, Stretcher (Tape/Grain), Reverser, Tape Stop (Stop/Start), Gater, Looper,
-Filter (sweep From>To), Freq Shift (sweep), Comb Reso, Pitch Grain (sweep), Echo ping-pong.
+## Sequencer
+- Click su una cella vuota = disegna, su una piena = cancella; trascina per dipingere sulla stessa lane.
+- Click destro (o Ctrl+click) = cancella sempre.
+- Click sul nome di un effetto = mostra i suoi controlli.
+- Pattern A-D automatizzabili; LIVE FX forza un effetto in piu' finche' resta attivo.
+
+Nota: i pattern salvati con la v0.1 non vengono letti dalla v0.2.
 
 ## Build
-Workflow: `.github/workflows/PsyGlitch_build-mac.yml` (macos-15, arm64, con cache e Release).
-Dopo il download: `xattr -cr` sul file PsyGlitch.vst3 nella cartella VST3.
+Workflow: `.github/workflows/PsyGlitch_build-mac.yml` (macos-15, arm64, cache, Release).
+Dopo il download: `sudo xattr -cr /Library/Audio/Plug-Ins/VST3/PsyGlitch.vst3`

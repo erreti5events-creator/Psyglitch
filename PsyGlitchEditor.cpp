@@ -4,48 +4,111 @@ using namespace juce;
 
 namespace pgui
 {
+//============================================================================== mascotte (pixel art originale)
+static const char* const kPig[] = {
+    "..KK........KK..",
+    ".KPPK......KPPK.",
+    ".KPLPKKKKKKPLPK.",
+    "..KPPPPPPPPPPK..",
+    ".KPPPPPPPPPPPPK.",
+    "KPPBBPPPPPPBBPPK",
+    "KPPBWPPPPPPBWPPK",
+    "KPLPPPDDDDPPPLPK",
+    "KPLLPDKDDKDPLLPK",
+    "KPPPPPDDDDPPPPPK",
+    ".KPPPPKKKKPPPPK.",
+    "..KPPPPPPPPPPK..",
+    "..KPKKPPPPKKPK..",
+    "..KK..KKKK..KK..",
+};
+static const char* const kGirl[] = {
+    "......KKKKKKKK......",
+    "....KKHHHHHHHHKK....",
+    "...KHHHHHHHHHHHHK...",
+    "RRKHHHHHHHHHHHHHHKRR",
+    "RRKHHhHHHHHHHHhHHKRR",
+    ".KHHhHHHHHHHHHHhHHK.",
+    "KHHhHHhhHHHHhhHHhHHK",
+    "KHHHhSSSSSSSSSShHHHK",
+    "KHHHSSSSSSSSSSSSHHHK",
+    "KHHSSKKKSSSSKKKSSHHK",
+    "KHHSKWEEKSSKWEEKSHHK",
+    "KHHSKEEEKSSKEEEKSHHK",
+    "KHHSKEWEKSSKEWEKSHHK",
+    "KHHSSKKKSSSSKKKSSHHK",
+    "KHHSLLSSSSSSSSLLSHHK",
+    "KHHHSSSSSMMSSSSSHHHK",
+    "KHHHHSSSSSSSSSSHHHHK",
+    "KHHHHKSSSSSSSSKHHHHK",
+    "KHHHK.KKSSSSKK.KHHHK",
+    "KHHK..KCCSSCCK..KHHK",
+    "KHK..KCCCCCCCCK..KHK",
+    "KK..KCCCCRRCCCCK..KK",
+    ".K.KCCCCCRRCCCCCK.K.",
+    "...KKKKKKKKKKKKKK...",
+};
+
+static Colour spriteColour (char c)
+{
+    switch (c)
+    {
+        case 'K': return Colour (0xff1e1423);
+        case 'P': return Colour (0xfff5a0be);
+        case 'L': return Colour (0xffffcddc);
+        case 'D': return Colour (0xffdc6e96);
+        case 'B': return Colour (0xff140a14);
+        case 'W': return Colours::white;
+        case 'H': return Colour (0xff965fe6);
+        case 'h': return Colour (0xff693cb4);
+        case 'S': return Colour (0xffffe0c8);
+        case 'E': return Colour (0xff3cd2c8);
+        case 'M': return Colour (0xffc83250);
+        case 'R': return Colour (0xffd2405c);
+        case 'C': return Colour (0xffe8b84a);
+        default:  return Colours::transparentBlack;
+    }
+}
+
+void drawSprite (Graphics& g, const char* const* rows, int numRows, float x, float y, float px, bool blink)
+{
+    for (int r = 0; r < numRows; ++r)
+    {
+        const char* row = rows[r];
+        for (int c = 0; row[c] != 0; ++c)
+        {
+            char ch = row[c];
+            if (blink && (ch == 'E' || ch == 'W')) ch = (r == 11 || r == 12) ? 'K' : 'S';
+            if (blink && ch == 'K' && (r == 9 || r == 13) && c > 3 && c < 16) ch = 'S';
+            const auto colr = spriteColour (ch);
+            if (colr.isTransparent()) continue;
+            g.setColour (colr);
+            g.fillRect (std::floor (x + (float) c * px), std::floor (y + (float) r * px), std::ceil (px), std::ceil (px));
+        }
+    }
+}
+
 Colour laneColour (int fx)
 {
     static const uint32 cols[pg::kNumFx] =
-        { 0xffe8b84a, 0xffc4344f, 0xff8a55e0, 0xff3ccfc0, 0xffe07a3a, 0xffe05aa0,
-          0xff7ccf5a, 0xff4a8ae0, 0xff46e0e0, 0xffc050e0, 0xffc8e04a, 0xffe6d3a0 };
+        { 0xffe8b84a, 0xffd2405c, 0xff9660ea, 0xff3fd6c6, 0xffe9803f, 0xff7fd65e,
+          0xfff06aa8, 0xff4f8ff0, 0xffc9e350, 0xff4fe3e3, 0xffc65ee8, 0xffe6d3a0 };
     return fx >= 0 && fx < pg::kNumFx ? Colour (cols[fx]) : col::dim;
 }
 
-Font pixFont (float h, bool bold)
-{
-    return Font (FontOptions (Font::getDefaultMonospacedFontName(), h, bold ? Font::bold : Font::plain));
-}
-
-// rettangolo "pixel": angoli smussati di un pixel
-static void pixRect (Graphics& g, Rectangle<int> r, int px)
-{
-    g.fillRect (r.reduced (px, 0));
-    g.fillRect (r.reduced (0, px));
-}
-static void pixFrame (Graphics& g, Rectangle<int> r, int px)
-{
-    g.fillRect (r.getX() + px, r.getY(), r.getWidth() - 2 * px, px);
-    g.fillRect (r.getX() + px, r.getBottom() - px, r.getWidth() - 2 * px, px);
-    g.fillRect (r.getX(), r.getY() + px, px, r.getHeight() - 2 * px);
-    g.fillRect (r.getRight() - px, r.getY() + px, px, r.getHeight() - 2 * px);
-}
+Font uiFont (float h, bool bold) { return Font (FontOptions (h, bold ? Font::bold : Font::plain)); }
 
 //==============================================================================
 Look::Look()
 {
-    setColour (ComboBox::backgroundColourId, col::cell);
     setColour (ComboBox::textColourId, col::text);
-    setColour (ComboBox::arrowColourId, col::gold);
-    setColour (ComboBox::outlineColourId, col::edge);
     setColour (PopupMenu::backgroundColourId, col::panel);
     setColour (PopupMenu::textColourId, col::text);
-    setColour (PopupMenu::highlightedBackgroundColourId, col::red);
-    setColour (PopupMenu::highlightedTextColourId, col::text);
+    setColour (PopupMenu::highlightedBackgroundColourId, col::violet);
+    setColour (PopupMenu::highlightedTextColourId, Colours::white);
     setColour (Label::textColourId, col::text);
     setColour (TextEditor::backgroundColourId, col::cell);
     setColour (TextEditor::textColourId, col::text);
-    setColour (TextEditor::highlightColourId, col::red.withAlpha (0.5f));
+    setColour (TextEditor::highlightColourId, col::violet.withAlpha (0.5f));
     setColour (CaretComponent::caretColourId, col::gold);
 }
 
@@ -53,103 +116,103 @@ void Look::drawRotarySlider (Graphics& g, int x, int y, int w, int h, float pos,
                              float startAngle, float endAngle, Slider& s)
 {
     const auto accent = s.findColour (Slider::rotarySliderFillColourId);
-    const float size = (float) jmin (w, h) - 6.0f;
-    const float cx = (float) x + (float) w * 0.5f, cy = (float) y + (float) h * 0.5f;
+    auto bounds = Rectangle<float> ((float) x, (float) y, (float) w, (float) h).reduced (3.0f);
+    const float size = jmin (bounds.getWidth(), bounds.getHeight());
+    auto r = Rectangle<float> (size, size).withCentre (bounds.getCentre());
+    const auto c = r.getCentre();
     const float radius = size * 0.5f;
-    const int px = jmax (2, roundToInt (radius / 9.0f));
+    const float lw = jmax (3.0f, radius * 0.17f);
+    const float arcR = radius - lw * 0.5f;
 
-    // anello a pixel
-    const int segs = 21;
-    float from = 0.0f;
-    if (s.getMinimum() < 0.0 && s.getMaximum() > 0.0) from = (float) s.valueToProportionOfLength (0.0);
-    for (int i = 0; i < segs; ++i)
-    {
-        const float t = (float) i / (float) (segs - 1);
-        const float ang = startAngle + t * (endAngle - startAngle);
-        const int qx = roundToInt ((cx + (radius - (float) px) * std::sin (ang)) / (float) px) * px;
-        const int qy = roundToInt ((cy - (radius - (float) px) * std::cos (ang)) / (float) px) * px;
-        const bool on = (t >= jmin (from, pos) - 0.001f && t <= jmax (from, pos) + 0.001f) && std::abs (pos - from) > 0.001f;
-        g.setColour (on ? accent.interpolatedWith (col::red, t * 0.35f) : col::edge);
-        g.fillRect (qx - px, qy - px, px * 2, px * 2);
-    }
-
-    // corpo
-    const int body = roundToInt (radius * 0.62f / (float) px) * px;
-    auto br = Rectangle<int> (roundToInt (cx) - body, roundToInt (cy) - body, body * 2, body * 2);
+    Path track;
+    track.addCentredArc (c.x, c.y, arcR, arcR, 0.0f, startAngle, endAngle, true);
     g.setColour (col::cell.brighter (0.15f));
-    pixRect (g, br, px);
-    g.setColour (col::edge.brighter (0.2f));
-    pixFrame (g, br, px);
+    g.strokePath (track, PathStrokeType (lw, PathStrokeType::curved, PathStrokeType::rounded));
 
-    // indicatore a pixel
     const float ang = startAngle + pos * (endAngle - startAngle);
-    g.setColour (col::text);
-    for (int k = 1; k <= 3; ++k)
+    float from = startAngle;
+    if (s.getMinimum() < 0.0 && s.getMaximum() > 0.0)
+        from = startAngle + (float) s.valueToProportionOfLength (0.0) * (endAngle - startAngle);
+    if (std::abs (ang - from) > 0.01f)
     {
-        const float rr = (float) body * (0.2f + 0.25f * (float) k);
-        const int qx = roundToInt ((cx + rr * std::sin (ang)) / (float) px) * px;
-        const int qy = roundToInt ((cy - rr * std::cos (ang)) / (float) px) * px;
-        g.fillRect (qx - px / 2, qy - px / 2, px, px);
+        Path val;
+        val.addCentredArc (c.x, c.y, arcR, arcR, 0.0f, jmin (from, ang), jmax (from, ang), true);
+        g.setColour (accent.withAlpha (0.25f));
+        g.strokePath (val, PathStrokeType (lw * 2.0f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.setGradientFill (ColourGradient (accent, r.getX(), r.getBottom(), accent.interpolatedWith (col::pink, 0.45f), r.getRight(), r.getY(), false));
+        g.strokePath (val, PathStrokeType (lw, PathStrokeType::curved, PathStrokeType::rounded));
     }
+
+    const float br = arcR - lw * 1.2f;
+    g.setGradientFill (ColourGradient (col::cell.brighter (0.45f), c.x - br * 0.4f, c.y - br * 0.6f, col::cell.darker (0.3f), c.x + br * 0.4f, c.y + br, true));
+    g.fillEllipse (c.x - br, c.y - br, br * 2.0f, br * 2.0f);
+    g.setColour (col::edge.brighter (0.3f));
+    g.drawEllipse (c.x - br, c.y - br, br * 2.0f, br * 2.0f, 1.0f);
+
+    Path ptr;
+    ptr.addRoundedRectangle (-1.6f, -br + 3.0f, 3.2f, br * 0.55f, 1.6f);
+    ptr.applyTransform (AffineTransform::rotation (ang).translated (c.x, c.y));
+    g.setColour (col::text);
+    g.fillPath (ptr);
 }
 
 void Look::drawToggleButton (Graphics& g, ToggleButton& b, bool highlighted, bool)
 {
-    const int px = 2;
-    auto r = b.getLocalBounds().reduced (2);
+    auto r = b.getLocalBounds().toFloat().reduced (2.0f);
     const bool on = b.getToggleState();
     g.setColour (on ? col::gold : col::cell);
-    pixRect (g, r, px);
-    g.setColour (highlighted ? col::red : col::edge);
-    if (! on) pixFrame (g, r, px);
+    g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
+    g.setColour (highlighted ? col::violet : col::edge);
+    if (! on) g.drawRoundedRectangle (r, r.getHeight() * 0.5f, 1.2f);
     g.setColour (on ? col::bg : col::dim);
-    g.setFont (pixFont (12.0f));
+    g.setFont (uiFont (12.0f));
     g.drawText (on ? "ON" : "OFF", r, Justification::centred);
 }
 
-void Look::drawButtonBackground (Graphics& g, Button& b, const Colour&, bool highlighted, bool)
+void Look::drawButtonBackground (Graphics& g, Button& b, const Colour&, bool highlighted, bool down)
 {
-    const int px = 2;
-    auto r = b.getLocalBounds().reduced (1);
+    auto r = b.getLocalBounds().toFloat().reduced (1.5f);
     const bool on = b.getToggleState();
-    g.setColour (on ? col::gold : (highlighted ? col::cell.brighter (0.25f) : col::cell));
-    pixRect (g, r, px);
-    g.setColour (on ? col::gold.brighter (0.3f) : col::edge);
-    pixFrame (g, r, px);
+    if (on) g.setGradientFill (ColourGradient (col::gold, r.getX(), r.getY(), col::gold.interpolatedWith (col::red, 0.35f), r.getRight(), r.getBottom(), false));
+    else g.setColour (down ? col::violet.withAlpha (0.5f) : (highlighted ? col::cell.brighter (0.25f) : col::cell));
+    g.fillRoundedRectangle (r, 7.0f);
+    g.setColour (on ? col::gold.brighter (0.4f) : col::edge);
+    g.drawRoundedRectangle (r, 7.0f, 1.0f);
 }
 
 void Look::drawButtonText (Graphics& g, TextButton& b, bool, bool)
 {
     g.setColour (b.getToggleState() ? col::bg : col::text);
-    g.setFont (pixFont (13.0f));
+    g.setFont (uiFont (13.0f));
     g.drawText (b.getButtonText(), b.getLocalBounds(), Justification::centred);
 }
 
 void Look::drawComboBox (Graphics& g, int w, int h, bool, int, int, int, int, ComboBox&)
 {
-    auto r = Rectangle<int> (0, 0, w, h);
+    auto r = Rectangle<float> (0.0f, 0.0f, (float) w, (float) h).reduced (0.5f);
     g.setColour (col::cell);
-    pixRect (g, r, 2);
+    g.fillRoundedRectangle (r, 6.0f);
     g.setColour (col::edge);
-    pixFrame (g, r, 2);
-    // freccia a pixel
+    g.drawRoundedRectangle (r, 6.0f, 1.0f);
+    Path arrow;
+    const float ax = (float) w - 13.0f, ay = (float) h * 0.5f;
+    arrow.addTriangle (ax - 4.0f, ay - 2.0f, ax + 4.0f, ay - 2.0f, ax, ay + 3.0f);
     g.setColour (col::gold);
-    const int ax = w - 14, ay = h / 2 - 2;
-    g.fillRect (ax, ay, 8, 2);
-    g.fillRect (ax + 2, ay + 2, 4, 2);
+    g.fillPath (arrow);
 }
 
-Font Look::getComboBoxFont (ComboBox&) { return pixFont (12.0f); }
-Font Look::getPopupMenuFont()          { return pixFont (14.0f); }
-Font Look::getLabelFont (Label&)       { return pixFont (12.0f); }
+Font Look::getComboBoxFont (ComboBox&) { return uiFont (12.0f); }
+Font Look::getPopupMenuFont()          { return uiFont (14.0f, false); }
+Font Look::getLabelFont (Label&)       { return uiFont (12.0f); }
 
 //==============================================================================
 static void styleLabel (Label& l, const String& t)
 {
     l.setText (t, dontSendNotification);
     l.setJustificationType (Justification::centred);
-    l.setFont (pixFont (11.5f));
+    l.setFont (uiFont (11.5f));
     l.setColour (Label::textColourId, col::wheat);
+    l.setMinimumHorizontalScale (0.7f);
     l.setInterceptsMouseClicks (false, false);
 }
 
@@ -162,7 +225,7 @@ Knob::Knob (APVTS& s, const String& id, const String& name, Colour accent)
     slider.setColour (Slider::textBoxTextColourId, col::dim);
     slider.setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
     slider.setColour (Slider::textBoxBackgroundColourId, Colours::transparentBlack);
-    slider.setColour (Slider::textBoxHighlightColourId, col::red.withAlpha (0.4f));
+    slider.setColour (Slider::textBoxHighlightColourId, col::violet.withAlpha (0.4f));
     addAndMakeVisible (slider);
     styleLabel (label, name);
     addAndMakeVisible (label);
@@ -193,7 +256,7 @@ void ChoiceCell::resized()
 {
     auto b = getLocalBounds();
     label.setBounds (b.removeFromTop (15));
-    box.setBounds (b.withSizeKeepingCentre (jmin (b.getWidth() - 2, 112), 24));
+    box.setBounds (b.withSizeKeepingCentre (jmin (b.getWidth() - 2, 104), 24));
 }
 
 ToggleCell::ToggleCell (APVTS& s, const String& id, const String& name)
@@ -212,168 +275,214 @@ void ToggleCell::resized()
 }
 
 //==============================================================================
+static void drawPanelBg (Graphics& g, Rectangle<float> r)
+{
+    g.setGradientFill (ColourGradient (col::panel.brighter (0.06f), r.getX(), r.getY(), col::panel.darker (0.15f), r.getX(), r.getBottom(), false));
+    g.fillRoundedRectangle (r, 10.0f);
+    g.setColour (col::edge);
+    g.drawRoundedRectangle (r.reduced (0.5f), 10.0f, 1.0f);
+}
+
 void Panel::paint (Graphics& g)
 {
-    auto r = getLocalBounds();
-    g.setColour (col::panel);
-    pixRect (g, r, 3);
-    g.setColour (col::edge);
-    pixFrame (g, r, 2);
+    auto r = getLocalBounds().toFloat();
+    drawPanelBg (g, r);
     g.setColour (accent);
-    g.fillRect (r.getX() + 10, r.getY() + 9, 6, 6);
-    g.setFont (pixFont (13.0f));
-    g.drawText (title, r.getX() + 22, r.getY() + 4, r.getWidth() - 30, 16, Justification::centredLeft);
+    g.fillRoundedRectangle (r.getX() + 12.0f, r.getY() + 9.0f, 4.0f, 14.0f, 2.0f);
+    g.setFont (uiFont (13.0f));
+    g.drawText (title, (int) r.getX() + 22, (int) r.getY() + 7, 220, 18, Justification::centredLeft);
+    if (subtitle.isNotEmpty())
+    {
+        g.setColour (col::dim);
+        g.setFont (uiFont (11.0f, false));
+        g.drawText (subtitle, getLocalBounds().reduced (14, 7).removeFromTop (18), Justification::centredRight);
+    }
+    // separatori tra i gruppi (es. effetto | filtro | mixer)
+    g.setColour (col::edge);
+    for (auto& sep : separators) g.fillRect (sep);
 }
 
 void Panel::resized()
 {
-    auto inner = getLocalBounds().reduced (8, 6);
-    inner.removeFromTop (18);
+    separators.clear();
+    auto inner = getLocalBounds().reduced (10, 6);
+    inner.removeFromTop (22);
     if (items.empty()) return;
-    const int cellW = jmin (maxCellWidth, inner.getWidth() / (int) items.size());
-    for (auto& c : items)
-        c->setBounds (inner.removeFromLeft (cellW).reduced (2, 0));
+    const float gapW = 14.0f;
+    const float units = (float) items.size();
+    const float cellW = jmin ((float) maxCellWidth, ((float) inner.getWidth() - gapW * (float) gaps.size()) / units);
+    float x = (float) inner.getX();
+    for (int i = 0; i < (int) items.size(); ++i)
+    {
+        if (std::find (gaps.begin(), gaps.end(), i) != gaps.end())
+        {
+            separators.push_back (Rectangle<int> ((int) (x + gapW * 0.5f), inner.getY() + 6, 1, inner.getHeight() - 12));
+            x += gapW;
+        }
+        items[(size_t) i]->setBounds (Rectangle<int> ((int) x, inner.getY(), (int) cellW, inner.getHeight()).reduced (2, 0));
+        x += cellW;
+    }
 }
 
 //==============================================================================
 SeqGrid::SeqGrid (PsyGlitchProcessor& p) : proc (p) { startTimerHz (30); }
 
-Rectangle<int> SeqGrid::gridArea() const
+Rectangle<float> SeqGrid::gridArea() const
 {
-    return getLocalBounds().reduced (8, 6).withTrimmedLeft (labelW).withTrimmedTop (headerH);
+    return getLocalBounds().toFloat().reduced (10.0f, 8.0f).withTrimmedLeft ((float) labelW).withTrimmedTop ((float) headerH);
 }
 
 bool SeqGrid::cellAt (Point<int> pos, int& lane, int& step) const
 {
     const auto ga = gridArea();
-    if (! ga.contains (pos)) return false;
-    const float cw = (float) ga.getWidth() / (float) pg::kMaxSteps;
-    const float ch = (float) ga.getHeight() / (float) pg::kNumFx;
-    step = jlimit (0, pg::kMaxSteps - 1, (int) ((float) (pos.x - ga.getX()) / cw));
-    lane = jlimit (0, pg::kNumFx - 1, (int) ((float) (pos.y - ga.getY()) / ch));
+    if (! ga.contains (pos.toFloat())) return false;
+    step = jlimit (0, pg::kMaxSteps - 1, (int) (((float) pos.x - ga.getX()) / (ga.getWidth() / (float) pg::kMaxSteps)));
+    lane = jlimit (0, pg::kNumFx - 1, (int) (((float) pos.y - ga.getY()) / (ga.getHeight() / (float) pg::kNumFx)));
     return true;
 }
 
 void SeqGrid::paint (Graphics& g)
 {
-    auto r = getLocalBounds();
-    g.setColour (col::panel);
-    pixRect (g, r, 3);
-    g.setColour (col::edge);
-    pixFrame (g, r, 2);
-
+    drawPanelBg (g, getLocalBounds().toFloat());
     const auto ga = gridArea();
-    const float cw = (float) ga.getWidth() / (float) pg::kMaxSteps;
-    const float ch = (float) ga.getHeight() / (float) pg::kNumFx;
+    const float cw = ga.getWidth() / (float) pg::kMaxSteps;
+    const float ch = ga.getHeight() / (float) pg::kNumFx;
     const int pat = proc.currentPattern();
     const int len = proc.patternLength();
     const int playStep = proc.engine.vizStep.load();
-    const int activeFx = proc.engine.vizFx.load();
+    const uint32_t active = proc.engine.vizActive.load();
 
-    // numeri degli step
-    g.setFont (pixFont (10.0f));
+    // colonne di beat e numeri
+    g.setFont (uiFont (10.5f));
     for (int s = 0; s < pg::kMaxSteps; ++s)
     {
-        const int x = ga.getX() + (int) ((float) s * cw);
-        g.setColour (s == playStep ? col::gold : (s % 4 == 0 ? col::wheat : col::dim.withAlpha (0.6f)));
-        g.drawText (String (s + 1), x, ga.getY() - headerH, (int) cw, headerH, Justification::centred);
+        const float x = ga.getX() + (float) s * cw;
+        if ((s / 4) % 2 == 0 && s < len)
+        {
+            g.setColour (Colours::white.withAlpha (0.025f));
+            g.fillRect (x, ga.getY(), cw, ga.getHeight());
+        }
+        g.setColour (s == playStep ? col::gold : (s % 4 == 0 ? col::wheat : col::dim.withAlpha (0.55f)));
+        g.drawText (String (s + 1), (int) x, (int) (ga.getY() - (float) headerH), (int) cw, headerH, Justification::centred);
     }
 
     for (int lane = 0; lane < pg::kNumFx; ++lane)
     {
-        const int y = ga.getY() + (int) ((float) lane * ch);
+        const float y = ga.getY() + (float) lane * ch;
         const auto lc = laneColour (lane);
+        const bool isActive = (active >> lane) & 1u;
+
         // etichetta
-        auto lab = Rectangle<int> (ga.getX() - labelW, y, labelW - 6, (int) ch).reduced (0, 1);
+        auto lab = Rectangle<float> (ga.getX() - (float) labelW, y + 1.5f, (float) labelW - 8.0f, ch - 3.0f);
         if (lane == selectedLane)
         {
-            g.setColour (lc.withAlpha (0.18f));
-            pixRect (g, lab, 2);
-            g.setColour (lc);
-            pixFrame (g, lab, 2);
+            g.setColour (lc.withAlpha (0.16f));
+            g.fillRoundedRectangle (lab, 6.0f);
+            g.setColour (lc.withAlpha (0.8f));
+            g.drawRoundedRectangle (lab, 6.0f, 1.2f);
+        }
+        if (isActive)
+        {
+            g.setColour (lc.withAlpha (0.35f));
+            g.fillEllipse (lab.getX() + 4.0f, lab.getCentreY() - 7.0f, 14.0f, 14.0f);
         }
         g.setColour (lc);
-        g.fillRect (lab.getX() + 6, lab.getCentreY() - 3, 6, 6);
-        if (lane == activeFx)
-        {
-            g.setColour (lc.withAlpha (0.5f));
-            g.fillRect (lab.getX() + 4, lab.getCentreY() - 5, 10, 10);
-        }
-        g.setColour (lane == selectedLane ? col::text : col::wheat);
-        g.setFont (pixFont (12.0f));
-        g.drawText (pg::kFxNames[lane], lab.withTrimmedLeft (18), Justification::centredLeft);
+        g.fillEllipse (lab.getX() + 7.0f, lab.getCentreY() - 4.0f, 8.0f, 8.0f);
+        g.setColour (lane == selectedLane || isActive ? col::text : col::wheat.withAlpha (0.85f));
+        g.setFont (uiFont (12.5f));
+        g.drawText (pg::kFxNames[lane], lab.withTrimmedLeft (24.0f).toNearestInt(), Justification::centredLeft);
 
+        // celle vuote
         for (int s = 0; s < pg::kMaxSteps; ++s)
         {
-            const int x = ga.getX() + (int) ((float) s * cw);
-            auto c = Rectangle<int> (x, y, (int) cw, (int) ch).reduced (1);
+            auto c = Rectangle<float> (ga.getX() + (float) s * cw, y, cw, ch).reduced (1.5f);
+            g.setColour (s < len ? col::cell : col::bg.withAlpha (0.6f));
+            g.fillRoundedRectangle (c, 4.0f);
+        }
+
+        // blocchi: step consecutivi uniti in una barra (come i blocchi legati)
+        int s = 0;
+        while (s < pg::kMaxSteps)
+        {
+            if (! proc.getStep (pat, s, lane)) { ++s; continue; }
+            int e = s;
+            while (e + 1 < pg::kMaxSteps && proc.getStep (pat, e + 1, lane)) ++e;
+            auto bar = Rectangle<float> (ga.getX() + (float) s * cw, y, (float) (e - s + 1) * cw, ch).reduced (1.5f, 2.5f);
             const bool inPat = s < len;
-            const bool on = proc.getStep (pat, s) == lane;
-            if (on)
+            const bool playing = isActive && playStep >= s && playStep <= e;
+            const auto base = inPat ? lc : lc.withAlpha (0.3f);
+            if (playing)
             {
-                g.setColour (inPat ? lc : lc.withAlpha (0.3f));
-                pixRect (g, c, 2);
-                g.setColour (Colours::white.withAlpha (inPat ? 0.25f : 0.08f));
-                g.fillRect (c.getX() + 3, c.getY() + 2, c.getWidth() - 6, 2);
+                g.setColour (lc.withAlpha (0.35f));
+                g.fillRoundedRectangle (bar.expanded (2.0f), 7.0f);
             }
-            else
-            {
-                const bool beatCol = (s / 4) % 2 == 0;
-                g.setColour (inPat ? (beatCol ? col::cell.brighter (0.08f) : col::cell) : col::bg);
-                g.fillRect (c);
-            }
+            g.setGradientFill (ColourGradient (base.brighter (0.25f), bar.getX(), bar.getY(), base.darker (0.15f), bar.getX(), bar.getBottom(), false));
+            g.fillRoundedRectangle (bar, 5.0f);
+            g.setColour (Colours::white.withAlpha (inPat ? 0.28f : 0.08f));
+            g.fillRoundedRectangle (bar.getX() + 4.0f, bar.getY() + 2.0f, bar.getWidth() - 8.0f, 2.5f, 1.2f);
+            // segni degli step dentro il blocco
+            g.setColour (Colours::black.withAlpha (0.18f));
+            for (int k = s + 1; k <= e; ++k)
+                g.fillRect (ga.getX() + (float) k * cw - 0.5f, bar.getY() + 5.0f, 1.0f, bar.getHeight() - 10.0f);
+            s = e + 1;
+        }
+
+        if (lane == hoverLane && hoverStep >= 0)
+        {
+            g.setColour (Colours::white.withAlpha (0.35f));
+            g.drawRoundedRectangle (Rectangle<float> (ga.getX() + (float) hoverStep * cw, y, cw, ch).reduced (1.5f), 4.0f, 1.2f);
         }
     }
 
-    // fine pattern e playhead
     if (len < pg::kMaxSteps)
     {
-        g.setColour (col::red);
-        g.fillRect (ga.getX() + (int) ((float) len * cw) - 1, ga.getY(), 2, ga.getHeight());
+        g.setColour (col::red.withAlpha (0.8f));
+        g.fillRoundedRectangle (ga.getX() + (float) len * cw - 1.5f, ga.getY(), 3.0f, ga.getHeight(), 1.5f);
     }
     if (playStep >= 0 && playStep < len)
     {
-        g.setColour (col::gold);
-        pixFrame (g, Rectangle<int> (ga.getX() + (int) ((float) playStep * cw), ga.getY(), (int) cw, ga.getHeight()), 2);
+        const float x = ga.getX() + (float) playStep * cw;
+        g.setColour (col::gold.withAlpha (0.10f));
+        g.fillRoundedRectangle (x, ga.getY(), cw, ga.getHeight(), 4.0f);
+        g.setColour (col::gold.withAlpha (0.8f));
+        g.drawRoundedRectangle (x, ga.getY(), cw, ga.getHeight(), 4.0f, 1.5f);
     }
+}
+
+void SeqGrid::mouseMove (const MouseEvent& e)
+{
+    int lane, step;
+    if (cellAt (e.getPosition(), lane, step)) { hoverLane = lane; hoverStep = step; }
+    else hoverLane = hoverStep = -1;
 }
 
 void SeqGrid::mouseDown (const MouseEvent& e)
 {
     const auto ga = gridArea();
     const auto pos = e.getPosition();
-    if (pos.x < ga.getX() && pos.y >= ga.getY())
+    if ((float) pos.x < ga.getX() && (float) pos.y >= ga.getY())
     {
-        const int lane = jlimit (0, pg::kNumFx - 1, (int) ((float) (pos.y - ga.getY()) / ((float) ga.getHeight() / (float) pg::kNumFx)));
-        selectedLane = lane;
-        if (onSelectLane) onSelectLane (lane);
-        repaint();
+        selectedLane = jlimit (0, pg::kNumFx - 1, (int) (((float) pos.y - ga.getY()) / (ga.getHeight() / (float) pg::kNumFx)));
+        if (onSelectLane) onSelectLane (selectedLane);
         return;
     }
     int lane, step;
     if (! cellAt (pos, lane, step)) return;
     const int pat = proc.currentPattern();
-    paintValue = proc.getStep (pat, step) == lane ? -1 : lane;
-    proc.setStep (pat, step, paintValue);
+    const bool erase = e.mods.isRightButtonDown() || e.mods.isCtrlDown() || proc.getStep (pat, step, lane);
+    paintMode = erase ? -1 : 1;
+    dragLane = lane;
+    proc.setStep (pat, step, lane, paintMode > 0);
     if (selectedLane != lane) { selectedLane = lane; if (onSelectLane) onSelectLane (lane); }
-    repaint();
 }
 
 void SeqGrid::mouseDrag (const MouseEvent& e)
 {
-    if (paintValue == -2) return;
+    if (paintMode == 0) return;
     int lane, step;
     if (! cellAt (e.getPosition(), lane, step)) return;
-    const int pat = proc.currentPattern();
-    if (paintValue == -1)
-    {
-        if (proc.getStep (pat, step) == lane) proc.setStep (pat, step, -1);
-    }
-    else
-    {
-        proc.setStep (pat, step, paintValue);
-    }
-    repaint();
+    proc.setStep (proc.currentPattern(), step, dragLane, paintMode > 0); // trascinando resti sulla stessa lane
+    hoverLane = dragLane; hoverStep = step;
 }
 
 //==============================================================================
@@ -404,49 +513,47 @@ void Visual::timerCallback()
 
 void Visual::paint (Graphics& g)
 {
-    auto r = getLocalBounds();
-    g.setColour (Colour (0xff08060b));
-    pixRect (g, r, 3);
+    auto rf = getLocalBounds().toFloat();
+    g.setColour (Colour (0xff09070e));
+    g.fillRoundedRectangle (rf, 10.0f);
     g.setColour (col::edge);
-    pixFrame (g, r, 2);
+    g.drawRoundedRectangle (rf.reduced (0.5f), 10.0f, 1.0f);
 
-    auto plot = r.reduced (10, 8).withTrimmedTop (16);
-    const float midY = (float) plot.getCentreY();
-    const float half = (float) plot.getHeight() * 0.5f;
-
-    // griglia a puntini
-    g.setColour (col::edge.withAlpha (0.7f));
-    for (int x = plot.getX(); x < plot.getRight(); x += 8)
-        for (int y = plot.getY(); y < plot.getBottom(); y += 8)
-            g.fillRect (x, y, 1, 1);
+    auto plot = getLocalBounds().reduced (12, 8).withTrimmedTop (18).toFloat();
+    const float midY = plot.getCentreY();
+    const float half = plot.getHeight() * 0.5f;
+    g.setColour (col::edge.withAlpha (0.5f));
+    for (int i = 1; i < 16; ++i)
+    {
+        const float x = plot.getX() + plot.getWidth() * (float) i / 16.0f;
+        g.drawVerticalLine ((int) x, plot.getY(), plot.getBottom());
+    }
     g.setColour (col::edge);
-    g.fillRect (plot.getX(), (int) midY, plot.getWidth(), 1);
-
-    g.setFont (pixFont (12.0f));
-    g.setColour (col::wheat);
+    g.drawHorizontalLine ((int) midY, plot.getX(), plot.getRight());
+    g.setFont (uiFont (12.0f));
 
     if (mode == 0)
     {
-        g.drawText ("SCOPE  1 BEAT   gain x" + String (displayGain, 1), r.reduced (12, 4).removeFromTop (18), Justification::centredLeft);
+        g.setColour (col::wheat);
+        g.drawText ("SCOPE  -  1 beat   gain x" + String (displayGain, 1), getLocalBounds().reduced (14, 4).removeFromTop (20), Justification::centredLeft);
         if (beatData.size() > 1)
         {
             Path path;
             const float n = (float) (beatData.size() - 1);
             for (size_t i = 0; i < beatData.size(); ++i)
             {
-                const float x = (float) plot.getX() + (float) plot.getWidth() * (float) i / n;
+                const float x = plot.getX() + plot.getWidth() * (float) i / n;
                 const float y = midY - jlimit (-1.0f, 1.0f, beatData[i] * displayGain) * half;
                 if (i == 0) path.startNewSubPath (x, y); else path.lineTo (x, y);
             }
-            g.setColour (col::red.withAlpha (0.25f));
-            g.strokePath (path, PathStrokeType (5.0f));
+            g.setColour (col::violet.withAlpha (0.25f));
+            g.strokePath (path, PathStrokeType (6.0f, PathStrokeType::curved, PathStrokeType::rounded));
             g.setColour (col::gold);
-            g.strokePath (path, PathStrokeType (1.6f));
+            g.strokePath (path, PathStrokeType (1.7f, PathStrokeType::curved, PathStrokeType::rounded));
         }
         return;
     }
 
-    // ---- waveform di una battuta, con step colorati dal pattern
     auto& e = proc.engine;
     const double ppq = e.vizPpq.load();
     const double stepBeats = pg::kStepDivBeats[jlimit (0, 2, (int) std::lround (proc.apvts.getRawParameterValue ("stepDiv")->load()))];
@@ -458,51 +565,123 @@ void Visual::paint (Graphics& g)
     for (int k = 0; k < stepsPerBar; ++k)
     {
         const int s = (int) (((firstStep + k) % len + len) % len);
-        const int fx = proc.getStep (pat, s);
-        const int x0 = plot.getX() + plot.getWidth() * k / stepsPerBar;
-        const int x1 = plot.getX() + plot.getWidth() * (k + 1) / stepsPerBar;
-        if (fx >= 0)
-        {
-            g.setColour (laneColour (fx).withAlpha (0.16f));
-            g.fillRect (x0, plot.getY(), x1 - x0, plot.getHeight());
-            g.setColour (laneColour (fx));
-            g.fillRect (x0, plot.getBottom() - 3, x1 - x0 - 1, 3);
-        }
-        g.setColour (col::edge.withAlpha (k % (stepsPerBar / 4 > 0 ? stepsPerBar / 4 : 1) == 0 ? 1.0f : 0.4f));
-        g.fillRect (x0, plot.getY(), 1, plot.getHeight());
+        const uint32_t m = proc.getMask (pat, s);
+        const float x0 = plot.getX() + plot.getWidth() * (float) k / (float) stepsPerBar;
+        const float x1 = plot.getX() + plot.getWidth() * (float) (k + 1) / (float) stepsPerBar;
+        int stripe = 0;
+        for (int fx = 0; fx < pg::kNumFx; ++fx)
+            if ((m >> fx) & 1u)
+            {
+                g.setColour (laneColour (fx).withAlpha (0.10f));
+                g.fillRect (x0, plot.getY(), x1 - x0, plot.getHeight());
+                g.setColour (laneColour (fx));
+                g.fillRect (x0 + 1.0f, plot.getBottom() - 3.0f - (float) stripe * 4.0f, x1 - x0 - 2.0f, 3.0f);
+                ++stripe;
+            }
     }
 
     float peak = 1.0e-4f;
     for (int i = 0; i < pg::kBarBins; ++i) peak = jmax (peak, std::abs (e.barMinOut[i]), std::abs (e.barMaxOut[i]), std::abs (e.barMaxIn[i]));
     const float gain = jlimit (1.0f, 20.0f, 0.9f / peak);
+    const int W = (int) plot.getWidth();
     for (int pass = 0; pass < 2; ++pass)
     {
         const float* mn = pass == 0 ? e.barMinIn : e.barMinOut;
         const float* mx = pass == 0 ? e.barMaxIn : e.barMaxOut;
-        g.setColour (pass == 0 ? col::dim.withAlpha (0.35f) : col::gold);
-        for (int x = 0; x < plot.getWidth(); x += 2)
+        Path env;
+        std::vector<float> lo ((size_t) W), hi ((size_t) W);
+        for (int x = 0; x < W; ++x)
         {
-            const int b0 = x * pg::kBarBins / plot.getWidth();
-            const int b1 = jmin (pg::kBarBins, (x + 2) * pg::kBarBins / plot.getWidth() + 1);
-            float lo = 0.0f, hi = 0.0f;
-            for (int b = b0; b < b1; ++b) { lo = jmin (lo, mn[b]); hi = jmax (hi, mx[b]); }
-            const int y0 = (int) (midY - jlimit (-1.0f, 1.0f, hi * gain) * half);
-            const int y1 = (int) (midY - jlimit (-1.0f, 1.0f, lo * gain) * half);
-            g.fillRect (plot.getX() + x, y0, 2, jmax (1, y1 - y0));
+            const int b0 = x * pg::kBarBins / W, b1 = jmin (pg::kBarBins, (x + 1) * pg::kBarBins / W + 1);
+            float l = 0.0f, h = 0.0f;
+            for (int b = b0; b < b1; ++b) { l = jmin (l, mn[b]); h = jmax (h, mx[b]); }
+            lo[(size_t) x] = midY - jlimit (-1.0f, 1.0f, l * gain) * half;
+            hi[(size_t) x] = midY - jlimit (-1.0f, 1.0f, h * gain) * half;
+        }
+        env.startNewSubPath (plot.getX(), hi[0]);
+        for (int x = 1; x < W; ++x) env.lineTo (plot.getX() + (float) x, hi[(size_t) x]);
+        for (int x = W - 1; x >= 0; --x) env.lineTo (plot.getX() + (float) x, lo[(size_t) x]);
+        env.closeSubPath();
+        if (pass == 0) { g.setColour (col::dim.withAlpha (0.22f)); g.fillPath (env); }
+        else
+        {
+            g.setGradientFill (ColourGradient (col::gold, plot.getX(), plot.getY(), col::pink, plot.getRight(), plot.getBottom(), false));
+            g.fillPath (env);
         }
     }
-    const double barPos = ppq - barStart;
-    const int phx = plot.getX() + (int) (barPos / 4.0 * (double) plot.getWidth());
+    const float phx = plot.getX() + (float) ((ppq - barStart) / 4.0) * plot.getWidth();
     g.setColour (col::text);
-    g.fillRect (phx, plot.getY(), 2, plot.getHeight());
+    g.fillRoundedRectangle (phx - 1.0f, plot.getY(), 2.0f, plot.getHeight(), 1.0f);
 
     g.setColour (col::wheat);
-    g.drawText ("WAVEFORM  1 BAR   in (grigio) / out (oro)", r.reduced (12, 4).removeFromTop (18), Justification::centredLeft);
+    g.drawText ("WAVEFORM  -  1 bar   in (grigio)  out (oro)", getLocalBounds().reduced (14, 4).removeFromTop (20), Justification::centredLeft);
+}
+
+//==============================================================================
+void Mascots::paint (Graphics& g)
+{
+    auto rf = getLocalBounds().toFloat();
+    g.setGradientFill (ColourGradient (Colour (0xff2a1a3d), rf.getX(), rf.getY(), Colour (0xff140e1e), rf.getX(), rf.getBottom(), false));
+    g.fillRoundedRectangle (rf, 10.0f);
+    g.setColour (col::edge);
+    g.drawRoundedRectangle (rf.reduced (0.5f), 10.0f, 1.0f);
+
+    // stelline
+    Random rnd (7);
+    for (int i = 0; i < 26; ++i)
+    {
+        const float x = rf.getX() + rnd.nextFloat() * rf.getWidth(), y = rf.getY() + rnd.nextFloat() * rf.getHeight() * 0.6f;
+        const float tw = 0.5f + 0.5f * std::sin ((float) frame * 0.15f + (float) i);
+        g.setColour (col::wheat.withAlpha (0.15f + 0.35f * tw));
+        g.fillRect (x, y, 2.0f, 2.0f);
+    }
+
+    const double ppq = proc.engine.vizPpq.load();
+    const float beatPh = (float) (ppq - std::floor (ppq));
+    const float hop = std::abs (std::sin (MathConstants<float>::pi * beatPh));
+    const uint32_t active = proc.engine.vizActive.load();
+
+    // ragazza chibi
+    const float gpx = 5.0f;
+    const float gw = 20.0f * gpx;
+    const float gx = rf.getX() + 16.0f, gy = rf.getBottom() - 24.0f * gpx - 14.0f - hop * 5.0f;
+    const bool blink = (frame % 70) < 4;
+    g.setColour (Colours::black.withAlpha (0.3f));
+    g.fillEllipse (gx + 10.0f, rf.getBottom() - 16.0f, gw - 20.0f, 8.0f);
+    drawSprite (g, kGirl, 24, gx, gy, gpx, blink);
+
+    // maialini che saltano a tempo (alternati)
+    const float ppx = 3.0f;
+    for (int k = 0; k < 2; ++k)
+    {
+        const float ph = k == 0 ? beatPh : std::fmod (beatPh + 0.5f, 1.0f);
+        const float h = std::abs (std::sin (MathConstants<float>::pi * ph)) * (active != 0 ? 16.0f : 6.0f);
+        const float px = gx + gw + 8.0f + (float) k * 52.0f;
+        const float py = rf.getBottom() - 14.0f * ppx - 12.0f - h;
+        g.setColour (Colours::black.withAlpha (0.3f));
+        g.fillEllipse (px + 6.0f, rf.getBottom() - 14.0f, 36.0f, 6.0f);
+        drawSprite (g, kPig, 14, px, py, ppx);
+    }
+
+    // fumetto con gli effetti attivi
+    String msg;
+    for (int fx = 0; fx < pg::kNumFx; ++fx)
+        if ((active >> fx) & 1u) msg << (msg.isEmpty() ? "" : " + ") << String (pg::kFxNames[fx]).toUpperCase();
+    if (msg.isEmpty()) msg = "kykeon...";
+    else msg << "!";
+    auto bubble = Rectangle<float> (rf.getX() + 12.0f, rf.getY() + 10.0f, rf.getWidth() - 24.0f, 40.0f);
+    g.setColour (col::text);
+    g.fillRoundedRectangle (bubble, 10.0f);
+    Path tail;
+    tail.addTriangle (gx + 60.0f, bubble.getBottom() - 1.0f, gx + 78.0f, bubble.getBottom() - 1.0f, gx + 64.0f, bubble.getBottom() + 12.0f);
+    g.fillPath (tail);
+    g.setColour (col::bg);
+    g.setFont (uiFont (12.5f));
+    g.drawFittedText (msg, bubble.reduced (10.0f, 3.0f).toNearestInt(), Justification::centred, 2, 0.7f);
 }
 } // namespace pgui
 
-//==============================================================================
-// titolo in pixel-font 5x7
+//============================================================================== titolo pixel 5x7
 namespace
 {
 const char* glyph (char c)
@@ -525,7 +704,6 @@ const char* glyph (char c)
         default:  return "00000000000000000000000000000000000";
     }
 }
-
 void drawPixelText (Graphics& g, const String& text, int x, int y, int px, Colour top, Colour bottom)
 {
     for (int ci = 0; ci < text.length(); ++ci)
@@ -534,16 +712,16 @@ void drawPixelText (Graphics& g, const String& text, int x, int y, int px, Colou
         for (int row = 0; row < 7; ++row)
         {
             g.setColour (top.interpolatedWith (bottom, (float) row / 6.0f));
-            for (int colI = 0; colI < 5; ++colI)
-                if (gl[row * 5 + colI] == '1')
-                    g.fillRect (x + (ci * 6 + colI) * px, y + row * px, px, px);
+            for (int c = 0; c < 5; ++c)
+                if (gl[row * 5 + c] == '1')
+                    g.fillRect (x + (ci * 6 + c) * px, y + row * px, px, px);
         }
     }
 }
 } // namespace
 
 PsyGlitchEditor::PsyGlitchEditor (PsyGlitchProcessor& p)
-    : AudioProcessorEditor (&p), proc (p), visual (p), grid (p)
+    : AudioProcessorEditor (&p), proc (p), visual (p), grid (p), mascots (p)
 {
     using namespace pgui;
     setLookAndFeel (&look);
@@ -551,41 +729,81 @@ PsyGlitchEditor::PsyGlitchEditor (PsyGlitchProcessor& p)
 
     addAndMakeVisible (visual);
     addAndMakeVisible (grid);
+    addAndMakeVisible (mascots);
 
-    // pannello globale
-    globalPanel.maxCellWidth = 84;
+    globalPanel.maxCellWidth = 92;
     globalPanel.add<Knob> (st, "mix", "Mix", col::gold);
     globalPanel.add<Knob> (st, "outDb", "Output", col::gold);
     globalPanel.add<ToggleCell> (st, "limiter", "Limiter");
+    globalPanel.addGap();
     globalPanel.add<ChoiceCell> (st, "stepDiv", "Step");
     globalPanel.add<Knob> (st, "patLen", "Length", col::gold);
-    globalPanel.add<Knob> (st, "chance", "Chance", col::gold);
-    globalPanel.add<Knob> (st, "density", "Density", col::gold);
     globalPanel.add<ToggleCell> (st, "tie", "Tie");
-    globalPanel.add<ChoiceCell> (st, "liveFx", "Live FX");
     globalPanel.add<Knob> (st, "xfade", "X-Fade", col::gold);
+    globalPanel.addGap();
+    globalPanel.add<Knob> (st, "chance", "Chance", col::gold);
+    globalPanel.add<Knob> (st, "density", "Rnd Density", col::gold);
+    globalPanel.add<ChoiceCell> (st, "liveFx", "Live FX");
     addAndMakeVisible (globalPanel);
 
-    // pannelli effetto (uno visibile alla volta)
-    auto mk = [&] (int fx) { auto pnl = std::make_unique<Panel> (String (pg::kFxNames[fx]).toUpperCase(), laneColour (fx)); return pnl; };
+    auto addModMix = [&] (Panel* P, const String& pre, Colour c)
+    {
+        P->addGap();
+        P->add<ChoiceCell> (st, pre + "FType", "Filter");
+        P->add<Knob> (st, pre + "FFreq", "Freq", c);
+        P->add<Knob> (st, pre + "FQ", "Q", c);
+        P->addGap();
+        P->add<Knob> (st, pre + "Mix", "Mix", c);
+        P->add<Knob> (st, pre + "Pan", "Pan", c);
+        P->add<Knob> (st, pre + "Vol", "Volume", c);
+    };
+
     for (int fx = 0; fx < pg::kNumFx; ++fx)
     {
-        auto pnl = mk (fx);
+        auto pnl = std::make_unique<Panel> (String (pg::kFxNames[fx]).toUpperCase(), laneColour (fx));
+        pnl->subtitle = "catena " + String (fx + 1) + "/12  -  gli effetti attivi insieme lavorano in serie, dall'alto in basso";
         const auto c = laneColour (fx);
         auto* P = pnl.get();
         switch (fx)
         {
-            case pg::fxRetrig:    P->add<ChoiceCell> (st, "rtDiv", "Rate"); P->add<Knob> (st, "rtPitch", "Pitch", c); P->add<Knob> (st, "rtDecay", "Decay", c); break;
-            case pg::fxShuffle:   P->add<ChoiceCell> (st, "shDiv", "Slice"); P->add<Knob> (st, "shRange", "Range", c); P->add<Knob> (st, "shRev", "Reverse", c); break;
-            case pg::fxStretch:   P->add<Knob> (st, "stAmt", "Amount", c); P->add<ChoiceCell> (st, "stMode", "Mode"); break;
+            case pg::fxRetrig:
+                P->add<ChoiceCell> (st, "rtMode", "Timing");
+                P->add<Knob> (st, "rtInit", "Initial Spd", c);
+                P->add<Knob> (st, "rtFinal", "Final Spd", c);
+                P->add<Knob> (st, "rtTrans", "Transition", c);
+                P->add<Knob> (st, "rtDecay", "Decay", c);
+                P->add<Knob> (st, "rtPitch", "Pitch", c);
+                addModMix (P, "rt", c);
+                break;
+            case pg::fxShuffle:
+                P->add<ChoiceCell> (st, "shMode", "Timing");
+                P->add<Knob> (st, "shMin", "Min Time", c);
+                P->add<Knob> (st, "shMax", "Max Time", c);
+                P->add<Knob> (st, "shRange", "Range", c);
+                P->add<Knob> (st, "shShuffle", "Shuffle", c);
+                P->add<Knob> (st, "shRepeat", "Repeat", c);
+                P->add<Knob> (st, "shRev", "Reverse", c);
+                addModMix (P, "sh", c);
+                break;
+            case pg::fxStretch:
+                P->add<ChoiceCell> (st, "stMode", "Mode");
+                P->add<Knob> (st, "stSpeed", "Speed", c);
+                P->add<Knob> (st, "stGrain", "Grain Size", c);
+                P->add<Knob> (st, "stJitter", "Jitter", c);
+                P->add<Knob> (st, "stSmooth", "Smoothing", c);
+                P->add<Knob> (st, "stGmDepth", "GM Depth", c);
+                P->add<Knob> (st, "stGmAtk", "GM Attack", c);
+                P->add<Knob> (st, "stGmRel", "GM Release", c);
+                addModMix (P, "st", c);
+                break;
             case pg::fxReverse:   P->add<Knob> (st, "rvSpeed", "Speed", c); break;
             case pg::fxTape:      P->add<ChoiceCell> (st, "tpMode", "Mode"); P->add<Knob> (st, "tpTime", "Time", c); P->add<Knob> (st, "tpCurve", "Curve", c); break;
-            case pg::fxGater:     P->add<ChoiceCell> (st, "gtDiv", "Rate"); P->add<Knob> (st, "gtWidth", "Width", c); P->add<Knob> (st, "gtSmooth", "Smooth", c); break;
             case pg::fxLooper:    P->add<ChoiceCell> (st, "lpLen", "Length"); break;
+            case pg::fxGater:     P->add<ChoiceCell> (st, "gtDiv", "Rate"); P->add<Knob> (st, "gtWidth", "Width", c); P->add<Knob> (st, "gtSmooth", "Smooth", c); break;
             case pg::fxFilter:    P->add<ChoiceCell> (st, "flType", "Type"); P->add<Knob> (st, "flFrom", "From", c); P->add<Knob> (st, "flTo", "To", c); P->add<Knob> (st, "flReso", "Reso", c); break;
+            case pg::fxPitch:     P->add<Knob> (st, "psFrom", "From", c); P->add<Knob> (st, "psTo", "To", c); P->add<Knob> (st, "psMix", "Mix", c); break;
             case pg::fxFreqShift: P->add<Knob> (st, "fsFrom", "From", c); P->add<Knob> (st, "fsTo", "To", c); P->add<Knob> (st, "fsMix", "Mix", c); break;
             case pg::fxComb:      P->add<Knob> (st, "cbFreq", "Freq", c); P->add<Knob> (st, "cbFb", "Feedback", c); P->add<Knob> (st, "cbDamp", "Damp", c); P->add<Knob> (st, "cbMix", "Mix", c); break;
-            case pg::fxPitch:     P->add<Knob> (st, "psFrom", "From", c); P->add<Knob> (st, "psTo", "To", c); P->add<Knob> (st, "psMix", "Mix", c); break;
             case pg::fxEcho:      P->add<ChoiceCell> (st, "ecDiv", "Time"); P->add<Knob> (st, "ecFb", "Feedback", c); P->add<Knob> (st, "ecTone", "Tone", c); P->add<Knob> (st, "ecMix", "Mix", c); break;
             default: break;
         }
@@ -596,35 +814,36 @@ PsyGlitchEditor::PsyGlitchEditor (PsyGlitchProcessor& p)
 
     for (int i = 0; i < 4; ++i)
     {
-        patBtn[i].setClickingTogglesState (false);
         patBtn[i].onClick = [this, i] { setPattern (i); };
         addAndMakeVisible (patBtn[i]);
     }
-    randomBtn.onClick = [this] { proc.randomizePattern (proc.currentPattern()); grid.repaint(); };
-    clearBtn.onClick  = [this] { proc.clearPattern (proc.currentPattern()); grid.repaint(); };
+    randomBtn.setTooltip ("Pattern casuale, un effetto alla volta");
+    layerBtn.setTooltip ("Aggiunge un altro strato casuale: piu' effetti insieme");
+    randomBtn.onClick = [this] { proc.randomizePattern (proc.currentPattern(), false); };
+    layerBtn.onClick  = [this] { proc.randomizePattern (proc.currentPattern(), true); };
+    clearBtn.onClick  = [this] { proc.clearPattern (proc.currentPattern()); };
     copyBtn.onClick   = [this]
     {
         const int pat = proc.currentPattern();
-        for (int s = 0; s < pg::kMaxSteps; ++s) clipboard[s] = proc.getStep (pat, s);
+        for (int s = 0; s < pg::kMaxSteps; ++s) clipboard[s] = proc.getMask (pat, s);
         hasClipboard = true;
     };
     pasteBtn.onClick  = [this]
     {
         if (! hasClipboard) return;
         const int pat = proc.currentPattern();
-        for (int s = 0; s < pg::kMaxSteps; ++s) proc.setStep (pat, s, clipboard[s]);
-        grid.repaint();
+        for (int s = 0; s < pg::kMaxSteps; ++s) proc.setMask (pat, s, clipboard[s]);
     };
     scopeBtn.onClick = [this] { visual.mode = 0; scopeBtn.setToggleState (true, dontSendNotification); waveBtn.setToggleState (false, dontSendNotification); };
     waveBtn.onClick  = [this] { visual.mode = 1; waveBtn.setToggleState (true, dontSendNotification); scopeBtn.setToggleState (false, dontSendNotification); };
     waveBtn.setToggleState (true, dontSendNotification);
-    for (auto* b : { &randomBtn, &clearBtn, &copyBtn, &pasteBtn, &scopeBtn, &waveBtn })
+    for (auto* b : { &randomBtn, &layerBtn, &clearBtn, &copyBtn, &pasteBtn, &scopeBtn, &waveBtn })
         addAndMakeVisible (b);
 
     selectLane (0);
     timerCallback();
-    startTimerHz (10);
-    setSize (1200, 672);
+    startTimerHz (24);
+    setSize (1240, 812);
 }
 
 PsyGlitchEditor::~PsyGlitchEditor()
@@ -647,62 +866,70 @@ void PsyGlitchEditor::setPattern (int pat)
         prm->setValueNotifyingHost (prm->convertTo0to1 ((float) pat));
         prm->endChangeGesture();
     }
-    timerCallback();
 }
 
 void PsyGlitchEditor::timerCallback()
 {
     const int pat = proc.currentPattern();
     for (int i = 0; i < 4; ++i)
-        patBtn[i].setToggleState (i == pat, dontSendNotification);
+        if (patBtn[i].getToggleState() != (i == pat))
+            patBtn[i].setToggleState (i == pat, dontSendNotification);
+    ++beatFrame;
+    repaint (0, 0, 470, 70); // maialino del titolo
 }
 
 void PsyGlitchEditor::paint (Graphics& g)
 {
     using namespace pgui;
-    g.fillAll (col::bg);
-    // trama dithering
-    g.setColour (col::panel.withAlpha (0.6f));
-    for (int y = 0; y < getHeight(); y += 4)
-        for (int x = (y / 4) % 2 * 2; x < getWidth(); x += 4)
-            g.fillRect (x, y, 1, 1);
+    g.setGradientFill (ColourGradient (Colour (0xff15101f), 0.0f, 0.0f, col::bg, 0.0f, (float) getHeight(), false));
+    g.fillAll();
 
-    drawPixelText (g, "PSYGLITCH", 18, 16, 4, col::gold, col::red);
-    drawPixelText (g, "KYKEON", 18 + 9 * 6 * 4 + 16, 24, 2, col::violet, col::teal);
+    drawPixelText (g, "PSYGLITCH", 20, 16, 4, col::gold, col::red);
+    drawPixelText (g, "KYKEON", 20 + 9 * 6 * 4 + 14, 22, 2, col::violet, col::teal);
     g.setColour (col::dim);
-    g.setFont (pixFont (11.0f));
-    g.drawText ("break machine v0.1", 18 + 9 * 6 * 4 + 16, 40, 200, 14, Justification::centredLeft);
+    g.setFont (uiFont (11.0f, false));
+    g.drawText ("break machine v0.2", 20 + 9 * 6 * 4 + 14, 38, 150, 14, Justification::centredLeft);
+
+    // maialino che salta a tempo accanto al titolo
+    const double ppq = proc.engine.vizPpq.load();
+    const float hop = std::abs (std::sin (MathConstants<float>::pi * (float) (ppq - std::floor (ppq))));
+    drawSprite (g, pgui::kPig, 14, 400.0f, 22.0f - hop * 8.0f, 2.5f);
 }
 
 void PsyGlitchEditor::resized()
 {
     auto b = getLocalBounds().reduced (12, 0);
-    auto header = b.removeFromTop (64).reduced (0, 16);
-    header.removeFromLeft (420);
+    auto header = b.removeFromTop (70).reduced (0, 19);
+    header.removeFromLeft (470);
     waveBtn.setBounds (header.removeFromRight (70));
     header.removeFromRight (4);
     scopeBtn.setBounds (header.removeFromRight (70));
-    header.removeFromRight (24);
-    pasteBtn.setBounds (header.removeFromRight (64));
+    header.removeFromRight (20);
+    pasteBtn.setBounds (header.removeFromRight (62));
     header.removeFromRight (4);
-    copyBtn.setBounds (header.removeFromRight (60));
+    copyBtn.setBounds (header.removeFromRight (58));
     header.removeFromRight (4);
-    clearBtn.setBounds (header.removeFromRight (64));
+    clearBtn.setBounds (header.removeFromRight (62));
+    header.removeFromRight (4);
+    layerBtn.setBounds (header.removeFromRight (72));
     header.removeFromRight (4);
     randomBtn.setBounds (header.removeFromRight (78));
-    header.removeFromRight (24);
+    header.removeFromRight (20);
     for (int i = 3; i >= 0; --i)
     {
         patBtn[i].setBounds (header.removeFromRight (34));
-        header.removeFromRight (3);
+        header.removeFromRight (4);
     }
 
-    visual.setBounds (b.removeFromTop (150));
+    visual.setBounds (b.removeFromTop (128));
     b.removeFromTop (8);
-    grid.setBounds (b.removeFromTop (300));
+    grid.setBounds (b.removeFromTop (336));
     b.removeFromTop (8);
-    auto bottom = b.removeFromTop (128);
-    globalPanel.setBounds (bottom.removeFromLeft (850));
-    bottom.removeFromLeft (8);
-    for (auto& pnl : fxPanels) pnl->setBounds (bottom);
+    auto bottom = b.removeFromTop (250);
+    mascots.setBounds (bottom.removeFromRight (236));
+    bottom.removeFromRight (8);
+    auto fxArea = bottom.removeFromTop (121);
+    for (auto& pnl : fxPanels) pnl->setBounds (fxArea);
+    bottom.removeFromTop (8);
+    globalPanel.setBounds (bottom);
 }

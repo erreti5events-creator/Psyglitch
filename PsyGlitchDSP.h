@@ -1,5 +1,7 @@
 #pragma once
-// PsyGlitch - motore DSP (header-only, nessuna dipendenza da JUCE)
+// PsyGlitch v0.2 - motore DSP (header-only, nessuna dipendenza da JUCE)
+// Ogni effetto ha la sua lane; gli effetti attivi nello stesso step lavorano in serie,
+// nell'ordine delle lane (dall'alto in basso).
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -9,22 +11,18 @@
 namespace pg
 {
 constexpr int kNumFx = 12;
-enum Fx { fxRetrig = 0, fxShuffle, fxStretch, fxReverse, fxTape, fxGater, fxLooper, fxFilter, fxFreqShift, fxComb, fxPitch, fxEcho };
+enum Fx { fxRetrig = 0, fxShuffle, fxStretch, fxReverse, fxTape, fxLooper,
+          fxGater, fxFilter, fxPitch, fxFreqShift, fxComb, fxEcho };
 static const char* const kFxNames[kNumFx] =
-    { "Retrigger", "Shuffler", "Stretcher", "Reverser", "Tape Stop", "Gater",
-      "Looper", "Filter", "Freq Shift", "Comb Reso", "Pitch Grain", "Echo" };
+    { "Retrigger", "Shuffler", "Stretcher", "Reverser", "Tape Stop", "Looper",
+      "Gater", "Filter", "Pitch Grain", "Freq Shift", "Comb Reso", "Echo" };
 
 constexpr int kMaxSteps = 32;
 constexpr int kNumPatterns = 4;
 constexpr int kBarBins = 1024;
 
-// tabelle delle divisioni (durata in quarti)
 static const char* const kStepDivNames[] = { "1/8", "1/16", "1/32" };
 static const double      kStepDivBeats[] = { 0.5, 0.25, 0.125 };
-static const char* const kRtDivNames[]   = { "1/16", "1/32", "1/64", "1/128", "1/24", "1/48", "1/96" };
-static const double      kRtDivBeats[]   = { 0.25, 0.125, 0.0625, 0.03125, 1.0 / 6.0, 1.0 / 12.0, 1.0 / 24.0 };
-static const char* const kShDivNames[]   = { "1/8", "1/16", "1/32", "1/64" };
-static const double      kShDivBeats[]   = { 0.5, 0.25, 0.125, 0.0625 };
 static const char* const kGtDivNames[]   = { "1/16", "1/32", "1/64", "1/24", "1/48" };
 static const double      kGtDivBeats[]   = { 0.25, 0.125, 0.0625, 1.0 / 6.0, 1.0 / 12.0 };
 static const char* const kLpLenNames[]   = { "1/32", "1/16", "1/8", "1/4", "1/2", "1/1" };
@@ -33,7 +31,6 @@ static const char* const kEcDivNames[]   = { "1/4", "1/8", "1/8D", "1/16", "1/8T
 static const double      kEcDivBeats[]   = { 1.0, 0.5, 0.75, 0.25, 1.0 / 3.0, 1.0 / 6.0 };
 
 constexpr float kPi = 3.14159265358979f;
-
 inline float clampf (float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
 
 struct Rng
@@ -43,30 +40,36 @@ struct Rng
     float uni() { return (float) (next() >> 8) * (1.0f / 16777216.0f); }
 };
 
-inline uint32_t hash32 (uint32_t a, uint32_t b)
+// quantizzazione della durata (in quarti) come in Glitch 2: Free, Even, Triplet, Dotted
+inline double quantizeBeats (double beats, int mode)
 {
-    uint32_t h = a ^ (b * 0x9E3779B1u);
-    h ^= h >> 15; h *= 0x2c1b3c6du;
-    h ^= h >> 12; h *= 0x297a2d39u;
-    h ^= h >> 15;
-    return h;
+    if (mode <= 0) return beats;
+    const double mul = mode == 2 ? 2.0 / 3.0 : (mode == 3 ? 1.5 : 1.0);
+    const double e = std::round (std::log2 (beats / mul));
+    return std::exp2 (e) * mul;
 }
+
+// filtro + mixer comuni (Retrigger, Shuffler, Stretcher)
+struct ModMix { int fType = 0; float fFreq = 2000, fQ = 0.7f, mix = 1, pan = 0, vol = 1; };
 
 struct Params
 {
     float mix = 1, outDb = 0; bool limiter = true;
     int stepDiv = 1, patLen = 16, pattern = 0; float chance = 1; bool tie = true; int liveFx = 0; float xfadeMs = 4;
-    int rtDiv = 1; float rtPitch = 0, rtDecay = 0;
-    int shDiv = 2; float shRange = 1, shRev = 0.3f;
-    float stAmt = 2; int stMode = 0;
+    // Retrigger
+    int rtMode = 1; float rtInit = 0.125f, rtFinal = 0.125f, rtTrans = 1, rtDecay = 0, rtPitch = 0; ModMix rtM;
+    // Shuffler
+    int shMode = 1; float shMin = 0.125f, shMax = 0.5f, shRange = 2, shShuffle = 0.7f, shRepeat = 0.25f, shRev = 0.25f; ModMix shM;
+    // Stretcher
+    int stMode = 0; float stSpeed = 0.5f, stGrain = 60, stJitter = 0.2f, stSmooth = 0.6f, stGmDepth = 0, stGmAtk = 5, stGmRel = 150; ModMix stM;
     float rvSpeed = 1;
     float tpTime = 0.6f, tpCurve = 1.5f; int tpMode = 0;
-    int gtDiv = 1; float gtWidth = 0.5f, gtSmooth = 0.3f;
     int lpLen = 2;
+    int gtDiv = 1; float gtWidth = 0.5f, gtSmooth = 0.3f;
     int flType = 0; float flFrom = 8000, flTo = 300, flReso = 0.4f;
-    float fsFrom = 150, fsTo = 150, fsMix = 1;
-    float cbFreq = 220, cbFb = 0.85f, cbDamp = 0.3f, cbMix = 0.7f;
     float psFrom = 0, psTo = 12, psMix = 1;
+    float fsFrom = 150, fsTo = -400, fsMix = 1;
+    float cbFreq = 220, cbFb = 0.85f, cbDamp = 0.3f, cbMix = 0.7f;
     int ecDiv = 1; float ecFb = 0.5f, ecTone = 0.5f, ecMix = 0.6f;
 };
 
@@ -75,6 +78,7 @@ struct SVF
 {
     float ic1 = 0, ic2 = 0;
     void reset() { ic1 = ic2 = 0; }
+    // type: 0 LP, 1 HP, 2 BP, 3 BS(notch)
     float process (float x, float g, float k, int type)
     {
         const float a1 = 1.0f / (1.0f + g * (g + k));
@@ -84,13 +88,16 @@ struct SVF
         const float v2 = ic2 + a2 * ic1 + a3 * v3;
         ic1 = 2.0f * v1 - ic1;
         ic2 = 2.0f * v2 - ic2;
-        if (type == 0) return v2;
-        if (type == 1) return x - k * v1 - v2;
-        return v1 * k;
+        switch (type)
+        {
+            case 0:  return v2;
+            case 1:  return x - k * v1 - v2;
+            case 2:  return v1 * k;
+            default: return x - k * v1;
+        }
     }
 };
 
-// trasformata di Hilbert IIR (coefficienti di Olli Niemitalo) per il frequency shifter
 struct Hilbert
 {
     struct AP
@@ -111,13 +118,10 @@ struct Hilbert
         float ya = x, yb = x;
         for (auto& f : a) ya = f.p (ya);
         for (auto& f : b) yb = f.p (yb);
-        re = ya;
-        im = bDelay;
-        bDelay = yb;
+        re = ya; im = bDelay; bDelay = yb;
     }
 };
 
-// limiter trasparente con lookahead (uscita pulita, niente clipping)
 struct Limiter
 {
     std::vector<float> dl[2];
@@ -136,147 +140,167 @@ struct Limiter
         const float outL = dl[0][(size_t) w], outR = dl[1][(size_t) w];
         dl[0][(size_t) w] = l; dl[1][(size_t) w] = r;
         w = (w + 1) % la;
-        if (on)
+        if (! on) { gain = 1.0f; l = outL; r = outR; return; }
+        float peak = 0.0f;
+        for (int i = 0; i < la; ++i)
+            peak = std::max (peak, std::max (std::fabs (dl[0][(size_t) i]), std::fabs (dl[1][(size_t) i])));
+        const float target = peak > ceiling ? ceiling / peak : 1.0f;
+        gain = target < gain ? target + (gain - target) * atkC : target + (gain - target) * relC;
+        l = clampf (outL * gain, -ceiling, ceiling);
+        r = clampf (outR * gain, -ceiling, ceiling);
+    }
+};
+
+// storico audio dell'ingresso di una lane
+struct History
+{
+    std::vector<float> b[2];
+    int64_t mask = 0, size = 0;
+    void prepare (double sr)
+    {
+        int64_t need = 1;
+        while (need < (int64_t) (sr * 8.0)) need <<= 1;
+        b[0].assign ((size_t) need, 0.0f); b[1].assign ((size_t) need, 0.0f);
+        mask = need - 1; size = need;
+    }
+    void write (int64_t now, float l, float r) { b[0][(size_t) (now & mask)] = l; b[1][(size_t) (now & mask)] = r; }
+    void read (double pos, int64_t now, float& l, float& r) const
+    {
+        if (pos > (double) now) pos = (double) now;
+        if (pos < (double) (now - size + 4)) { l = r = 0.0f; return; }
+        const double fl = std::floor (pos);
+        const int64_t ip = (int64_t) fl;
+        const float f = (float) (pos - fl);
+        auto at = [this] (int c, int64_t k) { return b[c][(size_t) (k & mask)]; };
+        if (f == 0.0f) { l = at (0, ip); r = at (1, ip); return; }
+        if (ip + 2 > now)
         {
-            float peak = 0.0f;
-            for (int i = 0; i < la; ++i)
-                peak = std::max (peak, std::max (std::fabs (dl[0][(size_t) i]), std::fabs (dl[1][(size_t) i])));
-            const float target = peak > ceiling ? ceiling / peak : 1.0f;
-            gain = target < gain ? target + (gain - target) * atkC : target + (gain - target) * relC;
-            l = clampf (outL * gain, -ceiling, ceiling);
-            r = clampf (outR * gain, -ceiling, ceiling);
+            const int64_t i1 = std::min (ip + 1, now);
+            l = at (0, ip) + (at (0, i1) - at (0, ip)) * f;
+            r = at (1, ip) + (at (1, i1) - at (1, ip)) * f;
+            return;
         }
-        else
+        for (int c = 0; c < 2; ++c)
         {
-            gain = 1.0f;
-            l = outL; r = outR;
+            const float xm1 = at (c, ip - 1), x0 = at (c, ip), x1 = at (c, ip + 1), x2 = at (c, ip + 2);
+            const float cc = (x1 - xm1) * 0.5f, v = x0 - x1, wv = cc + v;
+            const float aa = wv + v + (x2 - x0) * 0.5f, bb = wv + aa;
+            (c == 0 ? l : r) = (((aa * f) - bb) * f + cc) * f + x0;
         }
     }
 };
 
+struct Slice { double start = 0, len = 1, src = 0; bool shuf = false, rev = false; };
+
 struct Segment
 {
-    int fx = -1;        // effetto in uscita (-1 = dry)
-    int intended = -1;  // effetto previsto dal pattern (per il tie)
-    int64_t s0 = 0;     // campione assoluto di inizio
-    double L = 1;       // durata in campioni
+    bool on = false, intended = false;
+    int64_t s0 = 0;
+    double L = 1;
     uint32_t seed = 1;
+    // retrigger
+    double rtStart = 0, rtLen = 0; int rtK = 0;
+    // shuffler
+    Slice sc, sn; bool shInit = false, scPrevShuf = false, haveLast = false; double lastSrc = 0;
+    // stretcher
+    double gAnchor[2] {}, gStart[2] {}, gNext = 0, gFade = 64, gOffset = 0; int gAct = 0; bool gInit = false;
+};
+
+struct Lane
+{
+    Segment cur, prev;
+    int fadePos = 1;
+    History h;
+    SVF modF[2];
 };
 
 //==============================================================================
 class Engine
 {
 public:
-    std::atomic<int> pattern[kNumPatterns][kMaxSteps];
+    std::atomic<uint32_t> pattern[kNumPatterns][kMaxSteps];
 
-    // dati per la grafica (letti dalla GUI)
+    // grafica
     static constexpr int kScopeSize = 1 << 17;
     std::vector<float> scope;
     std::atomic<int> scopeWrite { 0 }, lastBeatPos { 0 }, prevBeatPos { 0 };
     float barMinIn[kBarBins] {}, barMaxIn[kBarBins] {}, barMinOut[kBarBins] {}, barMaxOut[kBarBins] {};
     std::atomic<double> vizPpq { 0.0 };
-    std::atomic<int> vizStep { 0 }, vizFx { -1 };
+    std::atomic<int> vizStep { 0 };
+    std::atomic<uint32_t> vizActive { 0 };
 
     Engine()
     {
-        for (auto& p : pattern) for (auto& s : p) s.store (-1);
+        for (auto& p : pattern) for (auto& s : p) s.store (0u);
         scope.assign ((size_t) kScopeSize, 0.0f);
     }
 
     void prepare (double sampleRate)
     {
         sr = sampleRate;
-        int need = 1;
-        while (need < (int) (sr * 16.0)) need <<= 1;
-        hist[0].assign ((size_t) need, 0.0f);
-        hist[1].assign ((size_t) need, 0.0f);
-        mask = need - 1;
-        histSize = need;
-
+        for (auto& ln : lanes) { ln.h.prepare (sr); ln.cur = ln.prev = Segment {}; ln.fadePos = 1; ln.modF[0].reset(); ln.modF[1].reset(); }
         int cneed = 1;
         while (cneed < (int) (sr / 20.0) + 8) cneed <<= 1;
         comb[0].assign ((size_t) cneed, 0.0f); comb[1].assign ((size_t) cneed, 0.0f);
         cmask = cneed - 1;
         echo[0].assign ((size_t) (sr * 3.0) + 8, 0.0f); echo[1].assign ((size_t) (sr * 3.0) + 8, 0.0f);
         ew = 0; cw = 0;
-
         limiter.prepare (sr);
         now = 0; ppq = 0; curStepIdx = INT64_MIN; curBeat = INT64_MIN; lastBin = -1;
-        cur = prev = Segment {};
-        fadePos = fadeLen = 1;
+        fadeLen = 1;
         svf[0].reset(); svf[1].reset();
-        fsPhase = 0; pitchPhase = 0; combLp[0] = combLp[1] = 0; ecLp[0] = ecLp[1] = 0;
+        fsPhase = 0; pitchPhase = 0; combLp[0] = combLp[1] = 0; ecLp[0] = ecLp[1] = 0; env = 0;
         mixS = 1; gainS = 1; smoothC = std::exp (-1.0f / (0.01f * (float) sr));
     }
 
     int latency() const { return limiter.la; }
 
-    void process (float* L, float* R, int n, const Params& prm, double bpm, double hostPpq, bool playing)
+    void process (float* L, float* R, int n, const Params& prm, double bpmIn, double hostPpq, bool playing)
     {
         p = prm;
-        bpm = std::clamp (bpm, 30.0, 400.0);
+        const double bpm = std::clamp (bpmIn, 30.0, 400.0);
         beatS = 60.0 / bpm * sr;
         if (playing) ppq = hostPpq;
         const double stepBeats = kStepDivBeats[std::clamp (p.stepDiv, 0, 2)];
         const double stepS = stepBeats * beatS;
         fadeLen = std::max (1, (int) (p.xfadeMs * 0.001 * sr));
-        const float mixT  = p.mix;
         const float gainT = std::pow (10.0f, p.outDb * 0.05f);
-        const float ceiling = 0.966f; // -0.3 dBFS
+        const float ceiling = 0.966f;
+        envAtk = std::exp (-1.0f / std::max (1.0f, p.stGmAtk * 0.001f * (float) sr));
+        envRel = std::exp (-1.0f / std::max (1.0f, p.stGmRel * 0.001f * (float) sr));
 
         int sw = scopeWrite.load (std::memory_order_relaxed);
+        uint32_t active = 0;
 
         for (int i = 0; i < n; ++i)
         {
             const float inL = L[i], inR = R[i];
-            hist[0][(size_t) (now & mask)] = inL;
-            hist[1][(size_t) (now & mask)] = inR;
-
             const int64_t stepIdx = (int64_t) std::floor (ppq / stepBeats + 1.0e-9);
             if (stepIdx != curStepIdx) onStep (stepIdx, stepS);
 
-            const float a = fadePos < fadeLen ? (float) fadePos / (float) fadeLen : 1.0f;
-            if (fadePos < fadeLen) ++fadePos;
-
-            processShared (inL, inR);
-
-            float wl, wr;
-            evalSeg (cur, inL, inR, wl, wr);
-            if (a < 1.0f)
+            float l = inL, r = inR;
+            active = 0;
+            for (int lane = 0; lane < kNumFx; ++lane)
             {
-                float pl, pr;
-                evalSeg (prev, inL, inR, pl, pr);
-                wl = pl + (wl - pl) * a;
-                wr = pr + (wr - pr) * a;
+                processLane (lane, l, r);
+                if (lanes[lane].cur.on) active |= (1u << lane);
             }
 
-            // echo: mandata solo durante gli step Echo, la coda continua
-            const float send = (cur.fx == fxEcho ? a : 0.0f) + (prev.fx == fxEcho ? 1.0f - a : 0.0f);
-            float el, er;
-            processEcho (inL * send, inR * send, el, er);
-            wl += el * p.ecMix;
-            wr += er * p.ecMix;
-
-            mixS  = mixT  + (mixS - mixT) * smoothC;
+            mixS  = p.mix + (mixS - p.mix) * smoothC;
             gainS = gainT + (gainS - gainT) * smoothC;
-            float ol = (inL + (wl - inL) * mixS) * gainS;
-            float orr = (inR + (wr - inR) * mixS) * gainS;
+            float ol = (inL + (l - inL) * mixS) * gainS;
+            float orr = (inR + (r - inR) * mixS) * gainS;
             if (! std::isfinite (ol)) ol = 0.0f;
             if (! std::isfinite (orr)) orr = 0.0f;
             limiter.process (ol, orr, p.limiter, ceiling);
             L[i] = ol; R[i] = orr;
 
-            // --- grafica
+            // grafica
             const float mono = 0.5f * (ol + orr);
             scope[(size_t) sw] = mono;
             sw = (sw + 1) & (kScopeSize - 1);
             const int64_t beat = (int64_t) std::floor (ppq);
-            if (beat != curBeat)
-            {
-                curBeat = beat;
-                prevBeatPos.store (lastBeatPos.load());
-                lastBeatPos.store (sw);
-            }
+            if (beat != curBeat) { curBeat = beat; prevBeatPos.store (lastBeatPos.load()); lastBeatPos.store (sw); }
             double barPos = std::fmod (ppq, 4.0);
             if (barPos < 0) barPos += 4.0;
             const int bin = std::clamp ((int) (barPos / 4.0 * kBarBins), 0, kBarBins - 1);
@@ -292,13 +316,12 @@ public:
                 barMinIn[bin] = std::min (barMinIn[bin], inMono); barMaxIn[bin] = std::max (barMaxIn[bin], inMono);
                 barMinOut[bin] = std::min (barMinOut[bin], mono); barMaxOut[bin] = std::max (barMaxOut[bin], mono);
             }
-
             ++now;
             ppq += 1.0 / beatS;
         }
         scopeWrite.store (sw, std::memory_order_release);
         vizPpq.store (ppq);
-        vizFx.store (cur.fx);
+        vizActive.store (active);
     }
 
 private:
@@ -310,60 +333,43 @@ private:
         const int pat = std::clamp (p.pattern, 0, kNumPatterns - 1);
         const int sIn = (int) (((stepIdx % patLen) + patLen) % patLen);
         vizStep.store (sIn);
+        const int live = p.liveFx > 0 ? std::min (p.liveFx - 1, kNumFx - 1) : -1;
+        const uint32_t bits = pattern[pat][sIn].load();
 
-        int fx, runLen = 1;
-        if (p.liveFx > 0)
+        for (int lane = 0; lane < kNumFx; ++lane)
         {
-            fx = std::min (p.liveFx - 1, kNumFx - 1);
-            runLen = 16;
-        }
-        else
-        {
-            fx = pattern[pat][sIn].load();
-            if (fx >= 0)
+            auto& ln = lanes[lane];
+            const bool isLive = lane == live;
+            const bool want = isLive || ((bits >> lane) & 1u);
+            if (want == ln.cur.intended && (! want || p.tie)) continue; // nessun cambiamento / blocco legato
+
+            int runLen = 1;
+            if (isLive) runLen = 16;
+            else if (want)
                 for (int k = 1; k < patLen; ++k)
                 {
-                    if (pattern[pat][(sIn + k) % patLen].load() == fx) ++runLen;
+                    if ((pattern[pat][(sIn + k) % patLen].load() >> lane) & 1u) ++runLen;
                     else break;
                 }
+
+            ln.prev = ln.cur;
+            ln.fadePos = 0;
+            ln.cur = Segment {};
+            ln.cur.intended = want;
+            ln.cur.on = want && (isLive || rng.uni() < p.chance);
+            ln.cur.s0 = now;
+            ln.cur.L = std::max (1.0, runLen * stepS);
+            ln.cur.seed = rng.next();
         }
-
-        if (p.tie && fx >= 0 && fx == cur.intended)
-            return; // continua lo stesso blocco (legato)
-
-        prev = cur;
-        fadePos = 0;
-        cur.intended = fx;
-        cur.fx = (fx >= 0 && (p.liveFx > 0 || rng.uni() < p.chance)) ? fx : -1;
-        cur.s0 = now;
-        cur.L = std::max (1.0, runLen * stepS);
-        cur.seed = rng.next();
     }
 
-    // ---------------------------------------------------------------- lettura storico
-    void readHist (double pos, float& l, float& r) const
+    static float progress (const Segment& s, int64_t now) { return clampf ((float) ((double) (now - s.s0) / s.L), 0.0f, 1.0f); }
+
+    const Segment* activeSeg (const Lane& ln) const
     {
-        if (pos > (double) now) pos = (double) now;
-        if (pos < (double) (now - histSize + 4)) { l = r = 0.0f; return; }
-        const double fl = std::floor (pos);
-        const int64_t ip = (int64_t) fl;
-        const float f = (float) (pos - fl);
-        auto at = [this] (int c, int64_t k) { return hist[c][(size_t) (k & mask)]; };
-        if (f == 0.0f) { l = at (0, ip); r = at (1, ip); return; }
-        if (ip + 2 > now)
-        {
-            l = at (0, ip) + (at (0, std::min (ip + 1, now)) - at (0, ip)) * f;
-            r = at (1, ip) + (at (1, std::min (ip + 1, now)) - at (1, ip)) * f;
-            return;
-        }
-        for (int c = 0; c < 2; ++c)
-        {
-            const float xm1 = at (c, ip - 1), x0 = at (c, ip), x1 = at (c, ip + 1), x2 = at (c, ip + 2);
-            const float cc = (x1 - xm1) * 0.5f, v = x0 - x1, wv = cc + v;
-            const float aa = wv + v + (x2 - x0) * 0.5f, bb = wv + aa;
-            const float y = (((aa * f) - bb) * f + cc) * f + x0;
-            (c == 0 ? l : r) = y;
-        }
+        if (ln.cur.on) return &ln.cur;
+        if (ln.fadePos < fadeLen && ln.prev.on) return &ln.prev;
+        return nullptr;
     }
 
     float edge (double u, double len) const
@@ -373,80 +379,134 @@ private:
         return (float) std::min (1.0, std::min (u / fadeN, (len - u) / fadeN));
     }
 
-    const Segment* segFor (int fx) const
+    // ---------------------------------------------------------------- una lane della catena
+    void processLane (int lane, float& l, float& r)
     {
-        if (cur.fx == fx) return &cur;
-        if (fadePos < fadeLen && prev.fx == fx) return &prev;
-        return nullptr;
-    }
-    float progress (const Segment& s) const { return clampf ((float) ((double) (now - s.s0) / s.L), 0.0f, 1.0f); }
+        auto& ln = lanes[lane];
+        const float dl = l, dr = r;
+        ln.h.write (now, dl, dr);
 
-    // ---------------------------------------------------------------- effetti "live" condivisi
-    void processShared (float inL, float inR)
+        const float a = ln.fadePos < fadeLen ? (float) ln.fadePos / (float) fadeLen : 1.0f;
+        if (ln.fadePos < fadeLen) ++ln.fadePos;
+        const bool fading = a < 1.0f;
+
+        // effetti "live" sempre in funzione per avere lo stato pronto
+        float liveL = dl, liveR = dr;
+        processLive (lane, ln, dl, dr, liveL, liveR);
+
+        if (! ln.cur.on && ! (fading && ln.prev.on))
+        {
+            if (lane == fxEcho) { float el, er; processEcho (0.0f, 0.0f, el, er); l = dl + el * p.ecMix; r = dr + er * p.ecMix; }
+            return;
+        }
+
+        float wl = 0, wr = 0, w = 0;
+        if (ln.cur.on)            { float cl, cr; evalSeg (lane, ln.cur, ln, dl, dr, liveL, liveR, cl, cr); wl += cl * a; wr += cr * a; w += a; }
+        if (fading && ln.prev.on) { float pl, pr; evalSeg (lane, ln.prev, ln, dl, dr, liveL, liveR, pl, pr); wl += pl * (1 - a); wr += pr * (1 - a); w += 1 - a; }
+        const float wn = w > 1.0e-6f ? 1.0f / w : 0.0f;
+        float xl = wl * wn, xr = wr * wn;
+
+        // filtro + mixer di modulo (stile Glitch 2)
+        if (lane == fxRetrig || lane == fxShuffle || lane == fxStretch)
+        {
+            const ModMix& m = lane == fxRetrig ? p.rtM : (lane == fxShuffle ? p.shM : p.stM);
+            if (m.fType > 0)
+            {
+                const float g = std::tan (kPi * clampf (m.fFreq, 20.0f, 0.45f * (float) sr) / (float) sr);
+                const float k = 1.0f / std::max (0.3f, m.fQ);
+                xl = ln.modF[0].process (xl, g, k, m.fType - 1);
+                xr = ln.modF[1].process (xr, g, k, m.fType - 1);
+            }
+            const float pl = std::sqrt (clampf (1.0f - m.pan, 0.0f, 1.0f)), pr = std::sqrt (clampf (1.0f + m.pan, 0.0f, 1.0f));
+            xl = dl + (xl * m.vol * pl - dl) * m.mix;
+            xr = dr + (xr * m.vol * pr - dr) * m.mix;
+        }
+
+        float el = 0, er = 0;
+        if (lane == fxEcho) processEcho (dl * w, dr * w, el, er);
+
+        l = dl + (xl - dl) * w + el * p.ecMix;
+        r = dr + (xr - dr) * w + er * p.ecMix;
+    }
+
+    void processLive (int lane, Lane& ln, float inL, float inR, float& oL, float& oR)
     {
-        // Filter (sweep da From a To nel blocco)
+        switch (lane)
         {
-            float cut = p.flFrom;
-            if (auto* s = segFor (fxFilter))
-                cut = p.flFrom * std::pow (p.flTo / p.flFrom, progress (*s));
-            cut = clampf (cut, 20.0f, 0.45f * (float) sr);
-            const float g = std::tan (kPi * cut / (float) sr);
-            const float k = 2.0f - 1.85f * p.flReso;
-            filtL = svf[0].process (inL, g, k, p.flType);
-            filtR = svf[1].process (inR, g, k, p.flType);
-        }
-        // Frequency shifter
-        {
-            float hz = p.fsFrom;
-            if (auto* s = segFor (fxFreqShift)) hz = p.fsFrom + (p.fsTo - p.fsFrom) * progress (*s);
-            fsPhase += hz / (float) sr;
-            fsPhase -= std::floor (fsPhase);
-            const float c = std::cos (2.0f * kPi * fsPhase), sn = std::sin (2.0f * kPi * fsPhase);
-            float re, im;
-            hil[0].process (inL, re, im); const float sl = re * c + im * sn;
-            hil[1].process (inR, re, im); const float sr2 = re * c + im * sn;
-            fsL = inL + (sl - inL) * p.fsMix;
-            fsR = inR + (sr2 - inR) * p.fsMix;
-        }
-        // Comb resonator (metallico, pulito)
-        {
-            const float d = clampf ((float) sr / p.cbFreq, 2.0f, (float) (cmask - 2));
-            const float damp = 0.05f + 0.85f * p.cbDamp;
-            for (int c = 0; c < 2; ++c)
+            case fxFilter:
             {
-                const float pos = (float) cw - d + (float) (cmask + 1);
-                const int ip = (int) pos; const float f = pos - (float) ip;
-                const float y = comb[c][(size_t) (ip & cmask)] * (1.0f - f) + comb[c][(size_t) ((ip + 1) & cmask)] * f;
-                combLp[c] = y + damp * (combLp[c] - y);
-                const float in = c == 0 ? inL : inR;
-                float wv = in + p.cbFb * combLp[c];
-                wv = wv / (1.0f + 0.1f * std::fabs (wv)); // protezione morbida, inudibile a livelli normali
-                comb[c][(size_t) cw] = wv;
-                const float wet = y * (1.0f - p.cbFb * 0.85f) * 1.5f;
-                (c == 0 ? combOutL : combOutR) = in + (wet - in) * p.cbMix;
+                float cut = p.flFrom;
+                if (auto* s = activeSeg (ln)) cut = p.flFrom * std::pow (p.flTo / p.flFrom, progress (*s, now));
+                cut = clampf (cut, 20.0f, 0.45f * (float) sr);
+                const float g = std::tan (kPi * cut / (float) sr);
+                const float k = 2.0f - 1.85f * p.flReso;
+                oL = svf[0].process (inL, g, k, p.flType);
+                oR = svf[1].process (inR, g, k, p.flType);
+                break;
             }
-            cw = (cw + 1) & cmask;
-        }
-        // Pitch shift granulare dallo storico
-        {
-            float semis = 0.0f;
-            if (auto* s = segFor (fxPitch)) semis = p.psFrom + (p.psTo - p.psFrom) * progress (*s);
-            const float ratio = std::exp2 (semis / 12.0f);
-            const float G = (float) (0.05 * sr);
-            pitchPhase += (1.0f - ratio) / G;
-            pitchPhase -= std::floor (pitchPhase);
-            float sl = 0, srr = 0;
-            for (int k = 0; k < 2; ++k)
+            case fxPitch:
             {
-                float ph = pitchPhase + 0.5f * (float) k;
-                ph -= std::floor (ph);
-                const float w = std::sin (kPi * ph);
-                float l, r;
-                readHist ((double) now - (double) (ph * G) - 2.0, l, r);
-                sl += l * w * w; srr += r * w * w;
+                float semis = 0.0f;
+                if (auto* s = activeSeg (ln)) semis = p.psFrom + (p.psTo - p.psFrom) * progress (*s, now);
+                const float ratio = std::exp2 (semis / 12.0f);
+                const float G = (float) (0.05 * sr);
+                pitchPhase += (1.0f - ratio) / G;
+                pitchPhase -= std::floor (pitchPhase);
+                float sl = 0, srr = 0;
+                for (int k = 0; k < 2; ++k)
+                {
+                    float ph = pitchPhase + 0.5f * (float) k;
+                    ph -= std::floor (ph);
+                    const float w = std::sin (kPi * ph);
+                    float l, r;
+                    ln.h.read ((double) now - (double) (ph * G) - 2.0, now, l, r);
+                    sl += l * w * w; srr += r * w * w;
+                }
+                oL = inL + (sl - inL) * p.psMix;
+                oR = inR + (srr - inR) * p.psMix;
+                break;
             }
-            pitL = inL + (sl - inL) * p.psMix;
-            pitR = inR + (srr - inR) * p.psMix;
+            case fxFreqShift:
+            {
+                float hz = p.fsFrom;
+                if (auto* s = activeSeg (ln)) hz = p.fsFrom + (p.fsTo - p.fsFrom) * progress (*s, now);
+                fsPhase += hz / (float) sr;
+                fsPhase -= std::floor (fsPhase);
+                const float c = std::cos (2.0f * kPi * fsPhase), sn = std::sin (2.0f * kPi * fsPhase);
+                float re, im;
+                hil[0].process (inL, re, im); const float sl = re * c + im * sn;
+                hil[1].process (inR, re, im); const float sr2 = re * c + im * sn;
+                oL = inL + (sl - inL) * p.fsMix;
+                oR = inR + (sr2 - inR) * p.fsMix;
+                break;
+            }
+            case fxComb:
+            {
+                const float d = clampf ((float) sr / p.cbFreq, 2.0f, (float) (cmask - 2));
+                const float damp = 0.05f + 0.85f * p.cbDamp;
+                for (int c = 0; c < 2; ++c)
+                {
+                    const float pos = (float) cw - d + (float) (cmask + 1);
+                    const int ip = (int) pos; const float f = pos - (float) ip;
+                    const float y = comb[c][(size_t) (ip & cmask)] * (1.0f - f) + comb[c][(size_t) ((ip + 1) & cmask)] * f;
+                    combLp[c] = y + damp * (combLp[c] - y);
+                    const float in = c == 0 ? inL : inR;
+                    float wv = in + p.cbFb * combLp[c];
+                    wv = wv / (1.0f + 0.1f * std::fabs (wv));
+                    comb[c][(size_t) cw] = wv;
+                    const float wet = y * (1.0f - p.cbFb * 0.85f) * 1.5f;
+                    (c == 0 ? oL : oR) = in + (wet - in) * p.cbMix;
+                }
+                cw = (cw + 1) & cmask;
+                break;
+            }
+            case fxStretch:
+            {
+                const float x = 0.5f * (std::fabs (inL) + std::fabs (inR));
+                env = x > env ? x + (env - x) * envAtk : x + (env - x) * envRel;
+                break;
+            }
+            default: break;
         }
     }
 
@@ -463,7 +523,6 @@ private:
         const float tone = 0.1f + 0.85f * (1.0f - p.ecTone);
         ecLp[0] = dl + tone * (ecLp[0] - dl);
         ecLp[1] = dr + tone * (ecLp[1] - dr);
-        // ping-pong: ingresso a sinistra, rimbalzo L <-> R
         echo[0][(size_t) ew] = 0.5f * (inL + inR) + p.ecFb * ecLp[1];
         echo[1][(size_t) ew] = p.ecFb * ecLp[0];
         ew = (ew + 1) % size;
@@ -471,76 +530,126 @@ private:
     }
 
     // ---------------------------------------------------------------- effetti a buffer
-    void evalSeg (const Segment& s, float inL, float inR, float& oL, float& oR) const
+    void evalSeg (int lane, Segment& s, const Lane& ln, float inL, float inR, float liveL, float liveR, float& oL, float& oR)
     {
-        if (s.fx < 0) { oL = inL; oR = inR; return; }
         const double t = (double) (now - s.s0);
         const double prog = std::min (1.0, t / s.L);
+        const History& h = ln.h;
 
-        switch (s.fx)
+        switch (lane)
         {
             case fxRetrig:
             {
-                const double sl = std::max (16.0, kRtDivBeats[std::clamp (p.rtDiv, 0, 6)] * beatS);
-                const double k = std::floor (t / sl);
-                const double u = t - k * sl;
-                double off = u;
-                if (k > 0.0)
+                // Initial speed -> Final speed nel tempo di Transition, quantizzato col Timing Mode
+                if (s.rtLen <= 0.0 || t >= s.rtStart + s.rtLen)
                 {
-                    const double r = std::exp2 (p.rtPitch * prog / 12.0);
-                    off = std::fmod (u * r, sl);
+                    if (s.rtLen > 0.0) { s.rtStart += s.rtLen; ++s.rtK; }
+                    const double trans = std::max (1.0, (double) p.rtTrans * s.L);
+                    const double pp = std::min (1.0, s.rtStart / trans);
+                    const double b = std::exp (std::log ((double) p.rtInit) + (std::log ((double) p.rtFinal) - std::log ((double) p.rtInit)) * pp);
+                    s.rtLen = std::max (16.0, quantizeBeats (b, p.rtMode) * beatS);
                 }
-                readHist ((double) s.s0 + off, oL, oR);
-                const float g = (float) (1.0 - p.rtDecay * prog) * edge (u, sl);
+                const double u = t - s.rtStart;
+                double off = u;
+                if (s.rtK > 0 && p.rtPitch != 0.0f)
+                    off = std::fmod (u * std::exp2 (p.rtPitch * prog / 12.0), s.rtLen);
+                h.read ((double) s.s0 + off, now, oL, oR);
+                const float g = (float) (1.0 - p.rtDecay * (s.rtK > 0 ? u / s.rtLen : 0.0)) * edge (u, s.rtLen);
                 oL *= g; oR *= g;
                 return;
             }
             case fxShuffle:
             {
-                const double sl = std::max (16.0, kShDivBeats[std::clamp (p.shDiv, 0, 3)] * beatS);
-                const double j = std::floor (t / sl);
-                const double u = t - j * sl;
-                const int maxBack = std::max (1, (int) (p.shRange * beatS / sl));
-                const uint32_t h = hash32 (s.seed, (uint32_t) j);
-                const int back = 1 + (int) (h % (uint32_t) maxBack);
-                const bool rev = (float) ((h >> 8) & 0xffff) / 65535.0f < p.shRev;
-                const double src = (double) s.s0 + (j - back) * sl;
-                readHist (rev ? src + sl - 1.0 - u : src + u, oL, oR);
-                const float g = edge (u, sl);
+                auto makeSlice = [&] (double start) -> Slice
+                {
+                    Slice sl;
+                    sl.start = start;
+                    const double lo = std::min (p.shMin, p.shMax), hi = std::max (p.shMin, p.shMax);
+                    const double b = std::exp (std::log (lo) + (std::log (hi) - std::log (lo)) * rng.uni());
+                    sl.len = std::max (32.0, quantizeBeats (b, p.shMode) * beatS);
+                    sl.shuf = rng.uni() < p.shShuffle;
+                    if (sl.shuf)
+                    {
+                        const double absStart = (double) s.s0 + start;
+                        if (s.haveLast && rng.uni() < p.shRepeat)
+                            sl.src = s.lastSrc;
+                        else
+                        {
+                            const double maxBack = std::max (sl.len, (double) p.shRange * beatS);
+                            const double back = sl.len + rng.uni() * (maxBack - sl.len);
+                            sl.src = absStart - back;
+                        }
+                        sl.rev = rng.uni() < p.shRev;
+                        s.lastSrc = sl.src; s.haveLast = true;
+                    }
+                    return sl;
+                };
+                if (! s.shInit)
+                {
+                    s.shInit = true;
+                    s.sc = makeSlice (0.0);
+                    s.sn = makeSlice (s.sc.len);
+                }
+                while (t >= s.sc.start + s.sc.len)
+                {
+                    s.scPrevShuf = s.sc.shuf;
+                    s.sc = s.sn;
+                    s.sn = makeSlice (s.sc.start + s.sc.len);
+                }
+                const double u = t - s.sc.start;
+                if (! s.sc.shuf) { oL = inL; oR = inR; }
+                else h.read (s.sc.rev ? s.sc.src + s.sc.len - 1.0 - u : s.sc.src + u, now, oL, oR);
+                // dissolvenze solo dove serve (niente buchi tra fette dritte)
+                const double fadeN = std::min (0.0015 * sr, s.sc.len * 0.25);
+                float g = 1.0f;
+                if ((s.sc.shuf || s.scPrevShuf) && u < fadeN) g = (float) (u / fadeN);
+                if ((s.sc.shuf || s.sn.shuf) && s.sc.len - u < fadeN) g = std::min (g, (float) ((s.sc.len - u) / fadeN));
                 oL *= g; oR *= g;
                 return;
             }
             case fxStretch:
             {
-                const double st = std::max (1.0, (double) p.stAmt);
-                if (p.stMode == 0)
+                const double speed = std::max (0.01, (double) p.stSpeed);
+                if (p.stMode == 1) { h.read ((double) s.s0 + t * speed, now, oL, oR); return; } // tape
+                const double baseG = std::max (64.0, p.stGrain * 0.001 * sr);
+                if (! s.gInit)
                 {
-                    readHist ((double) s.s0 + t / st, oL, oR); // tape: rallenta e scende di pitch
+                    s.gInit = true;
+                    s.gOffset = baseG * 1.5;
+                    s.gAct = 0;
+                    s.gStart[0] = 0; s.gAnchor[0] = (double) s.s0 - s.gOffset;
+                    s.gStart[1] = -1e9; s.gAnchor[1] = s.gAnchor[0];
+                    s.gNext = baseG; s.gFade = std::max (32.0, p.stSmooth * baseG * 0.5);
                 }
-                else
+                if (t >= s.gNext)
                 {
-                    // grain: allunga mantenendo il pitch (texture aliena)
-                    const double G = 0.04 * sr;
-                    oL = oR = 0.0f;
-                    for (int k = 0; k < 2; ++k)
-                    {
-                        const double tt = t + k * G * 0.5;
-                        const double u = std::fmod (tt, G);
-                        const double gStart = tt - u;
-                        const double anchor = (double) s.s0 - G + gStart / st;
-                        const float w = std::sin (kPi * (float) (u / G));
-                        float l, r;
-                        readHist (anchor + u, l, r);
-                        oL += l * w * w; oR += r * w * w;
-                    }
+                    double G = baseG * (1.0 + p.stJitter * 1.5 * (rng.uni() - 0.5));
+                    G *= std::exp2 (p.stGmDepth * 2.0 * std::min (1.0f, env * 2.0f));
+                    G = std::max (64.0, G);
+                    s.gAct = 1 - s.gAct;
+                    s.gStart[s.gAct] = t;
+                    s.gAnchor[s.gAct] = (double) s.s0 + t * speed - s.gOffset;
+                    s.gFade = std::max (32.0, p.stSmooth * G * 0.5);
+                    s.gNext = t + G;
                 }
+                const int A = s.gAct, B = 1 - s.gAct;
+                float al, ar;
+                h.read (s.gAnchor[A] + (t - s.gStart[A]), now, al, ar);
+                const double fu = t - s.gStart[A];
+                if (fu < s.gFade && s.gStart[B] > -1e8)
+                {
+                    float bl, br;
+                    h.read (s.gAnchor[B] + (t - s.gStart[B]), now, bl, br);
+                    const float x = (float) (fu / s.gFade);
+                    const float ga = std::sin (0.5f * kPi * x), gb = std::cos (0.5f * kPi * x);
+                    oL = al * ga + bl * gb; oR = ar * ga + br * gb;
+                }
+                else { oL = al; oR = ar; }
                 return;
             }
             case fxReverse:
-            {
-                readHist ((double) s.s0 - 1.0 - t * std::max (0.25, (double) p.rvSpeed), oL, oR);
+                h.read ((double) s.s0 - 1.0 - t * std::max (0.25, (double) p.rvSpeed), now, oL, oR);
                 return;
-            }
             case fxTape:
             {
                 const double T = std::max (64.0, p.tpTime * s.L);
@@ -553,12 +662,25 @@ private:
                     const double tail = 0.05 * T;
                     if (t > T - tail && t < T) g = (float) ((T - t) / tail);
                 }
-                else
-                {
-                    off = t < T ? T / (c + 1.0) * std::pow (t / T, c + 1.0) : T / (c + 1.0) + (t - T);
-                }
-                readHist ((double) s.s0 + off, oL, oR);
+                else off = t < T ? T / (c + 1.0) * std::pow (t / T, c + 1.0) : T / (c + 1.0) + (t - T);
+                h.read ((double) s.s0 + off, now, oL, oR);
                 oL *= g; oR *= g;
+                return;
+            }
+            case fxLooper:
+            {
+                const double len = std::min (kLpLenBeats[std::clamp (p.lpLen, 0, 5)] * beatS, (double) h.size / 3.0);
+                const double X = std::min (len * 0.25, 0.005 * sr);
+                const double u = std::fmod (t, len);
+                const double base = (double) s.s0 - len + u;
+                h.read (base, now, oL, oR);
+                if (u > len - X)
+                {
+                    const float a = (float) ((u - (len - X)) / X);
+                    float l2, r2;
+                    h.read (base - len, now, l2, r2);
+                    oL += (l2 - oL) * a; oR += (r2 - oR) * a;
+                }
                 return;
             }
             case fxGater:
@@ -567,54 +689,32 @@ private:
                 const double ph = std::fmod (t / gs, 1.0);
                 const double w = p.gtWidth;
                 const double e = std::max (0.0006 * sr / gs, p.gtSmooth * 0.5 * std::min (w, 1.0 - w));
-                double g;
-                if (ph < w) g = std::min (1.0, std::min (ph / e, (w - ph) / e));
-                else g = 0.0;
+                const double g = ph < w ? std::min (1.0, std::min (ph / e, (w - ph) / e)) : 0.0;
                 oL = inL * (float) g; oR = inR * (float) g;
                 return;
             }
-            case fxLooper:
-            {
-                const double len = std::min (kLpLenBeats[std::clamp (p.lpLen, 0, 5)] * beatS, (double) histSize / 3.0);
-                const double X = std::min (len * 0.25, 0.005 * sr);
-                const double u = std::fmod (t, len);
-                const double base = (double) s.s0 - len + u;
-                readHist (base, oL, oR);
-                if (u > len - X)
-                {
-                    const float a = (float) ((u - (len - X)) / X);
-                    float l2, r2;
-                    readHist (base - len, l2, r2);
-                    oL += (l2 - oL) * a; oR += (r2 - oR) * a;
-                }
-                return;
-            }
-            case fxFilter:    oL = filtL;    oR = filtR;    return;
-            case fxFreqShift: oL = fsL;      oR = fsR;      return;
-            case fxComb:      oL = combOutL; oR = combOutR; return;
-            case fxPitch:     oL = pitL;     oR = pitR;     return;
             case fxEcho:
-            default:          oL = inL;      oR = inR;      return;
+                oL = inL; oR = inR;
+                return;
+            default: // effetti live
+                oL = liveL; oR = liveR;
+                (void) prog;
+                return;
         }
     }
 
     Params p;
     double sr = 48000.0, beatS = 24000.0, ppq = 0.0;
-    std::vector<float> hist[2];
-    int64_t mask = 0, histSize = 0, now = 0;
-    int64_t curStepIdx = INT64_MIN, curBeat = INT64_MIN;
-    int lastBin = -1;
-    Segment cur, prev;
-    int fadePos = 1, fadeLen = 1;
+    int64_t now = 0, curStepIdx = INT64_MIN, curBeat = INT64_MIN;
+    int lastBin = -1, fadeLen = 1;
+    Lane lanes[kNumFx];
     Rng rng;
-
     SVF svf[2];
     Hilbert hil[2];
     std::vector<float> comb[2], echo[2];
     int cmask = 0, cw = 0, ew = 0;
     float combLp[2] {}, ecLp[2] {};
-    float fsPhase = 0, pitchPhase = 0;
-    float filtL = 0, filtR = 0, fsL = 0, fsR = 0, combOutL = 0, combOutR = 0, pitL = 0, pitR = 0;
+    float fsPhase = 0, pitchPhase = 0, env = 0, envAtk = 0.99f, envRel = 0.999f;
     float mixS = 1, gainS = 1, smoothC = 0.99f;
     Limiter limiter;
 };

@@ -35,10 +35,17 @@ public:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
     // pattern
-    int  getStep (int pat, int step) const { return engine.pattern[pat][step].load(); }
-    void setStep (int pat, int step, int fx) { engine.pattern[pat][step].store (fx); }
+    bool getStep (int pat, int step, int lane) const { return (engine.pattern[pat][step].load() >> lane) & 1u; }
+    void setStep (int pat, int step, int lane, bool on)
+    {
+        auto& a = engine.pattern[pat][step];
+        const uint32_t bit = 1u << lane;
+        a.store (on ? (a.load() | bit) : (a.load() & ~bit));
+    }
+    uint32_t getMask (int pat, int step) const { return engine.pattern[pat][step].load(); }
+    void setMask (int pat, int step, uint32_t m) { engine.pattern[pat][step].store (m); }
     void clearPattern (int pat);
-    void randomizePattern (int pat);
+    void randomizePattern (int pat, bool addLayer);
     void copyPattern (int from, int to);
     int  currentPattern() const;
     int  patternLength() const;
