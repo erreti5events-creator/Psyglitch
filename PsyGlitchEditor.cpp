@@ -91,7 +91,7 @@ Colour laneColour (int fx)
 {
     static const uint32 cols[pg::kNumFx] =
         { 0xffe8b84a, 0xffd2405c, 0xff9660ea, 0xff3fd6c6, 0xffe9803f, 0xff7fd65e,
-          0xfff06aa8, 0xff4f8ff0, 0xffc9e350, 0xff4fe3e3, 0xffc65ee8, 0xffe6d3a0 };
+          0xfff06aa8, 0xff4f8ff0, 0xffc9e350, 0xff4fe3e3, 0xffc65ee8, 0xff5ee8a6, 0xffff8f6b, 0xffe6d3a0 };
     return fx >= 0 && fx < pg::kNumFx ? Colour (cols[fx]) : col::dim;
 }
 
@@ -761,7 +761,7 @@ PsyGlitchEditor::PsyGlitchEditor (PsyGlitchProcessor& p)
     for (int fx = 0; fx < pg::kNumFx; ++fx)
     {
         auto pnl = std::make_unique<Panel> (String (pg::kFxNames[fx]).toUpperCase(), laneColour (fx));
-        pnl->subtitle = "catena " + String (fx + 1) + "/12  -  gli effetti attivi insieme lavorano in serie, dall'alto in basso";
+        pnl->subtitle = "catena " + String (fx + 1) + "/" + String (pg::kNumFx) + "  -  gli effetti attivi insieme lavorano in serie, dall'alto in basso";
         const auto c = laneColour (fx);
         auto* P = pnl.get();
         switch (fx)
@@ -804,6 +804,33 @@ PsyGlitchEditor::PsyGlitchEditor (PsyGlitchProcessor& p)
             case pg::fxPitch:     P->add<Knob> (st, "psFrom", "From", c); P->add<Knob> (st, "psTo", "To", c); P->add<Knob> (st, "psMix", "Mix", c); break;
             case pg::fxFreqShift: P->add<Knob> (st, "fsFrom", "From", c); P->add<Knob> (st, "fsTo", "To", c); P->add<Knob> (st, "fsMix", "Mix", c); break;
             case pg::fxComb:      P->add<Knob> (st, "cbFreq", "Freq", c); P->add<Knob> (st, "cbFb", "Feedback", c); P->add<Knob> (st, "cbDamp", "Damp", c); P->add<Knob> (st, "cbMix", "Mix", c); break;
+            case pg::fxPhaser:
+                P->add<ChoiceCell> (st, "phStages", "Stages");
+                P->add<Knob> (st, "phSpectrum", "Spectrum", c);
+                P->add<Knob> (st, "phDepth", "Depth", c);
+                P->add<Knob> (st, "phFb", "Feedback", c);
+                P->add<Knob> (st, "phMix", "Mix", c);
+                P->add<ChoiceCell> (st, "phBass", "Bass Sanct.");
+                P->addGap();
+                P->add<ChoiceCell> (st, "phRate", "LFO Rate");
+                P->add<ChoiceCell> (st, "phWave", "Wave");
+                P->add<Knob> (st, "phPhase", "Phase", c);
+                P->add<Knob> (st, "phOffset", "St. Offset", c);
+                break;
+            case pg::fxFlanger:
+                P->add<Knob> (st, "fgDepth", "Depth", c);
+                P->add<Knob> (st, "fgDelay", "Delay", c);
+                P->add<Knob> (st, "fgMix", "Mix", c);
+                P->add<Knob> (st, "fgAutomix", "Automix", c);
+                P->add<Knob> (st, "fgFb", "Feedback", c);
+                P->add<Knob> (st, "fgDrive", "Drive", c);
+                P->add<ChoiceCell> (st, "fgBass", "Bass Sanct.");
+                P->addGap();
+                P->add<ChoiceCell> (st, "fgRate", "LFO Rate");
+                P->add<ChoiceCell> (st, "fgWave", "Wave");
+                P->add<Knob> (st, "fgPhase", "Phase", c);
+                P->add<Knob> (st, "fgOffset", "St. Offset", c);
+                break;
             case pg::fxEcho:      P->add<ChoiceCell> (st, "ecDiv", "Time"); P->add<Knob> (st, "ecFb", "Feedback", c); P->add<Knob> (st, "ecTone", "Tone", c); P->add<Knob> (st, "ecMix", "Mix", c); break;
             default: break;
         }
@@ -843,7 +870,7 @@ PsyGlitchEditor::PsyGlitchEditor (PsyGlitchProcessor& p)
     selectLane (0);
     timerCallback();
     startTimerHz (24);
-    setSize (1240, 812);
+    setSize (1240, 860);
 }
 
 PsyGlitchEditor::~PsyGlitchEditor()
@@ -888,7 +915,7 @@ void PsyGlitchEditor::paint (Graphics& g)
     drawPixelText (g, "KYKEON", 20 + 9 * 6 * 4 + 14, 22, 2, col::violet, col::teal);
     g.setColour (col::dim);
     g.setFont (uiFont (11.0f, false));
-    g.drawText ("break machine v0.2", 20 + 9 * 6 * 4 + 14, 38, 150, 14, Justification::centredLeft);
+    g.drawText ("break machine v0.3", 20 + 9 * 6 * 4 + 14, 38, 150, 14, Justification::centredLeft);
 
     // maialino che salta a tempo accanto al titolo
     const double ppq = proc.engine.vizPpq.load();
@@ -923,7 +950,7 @@ void PsyGlitchEditor::resized()
 
     visual.setBounds (b.removeFromTop (128));
     b.removeFromTop (8);
-    grid.setBounds (b.removeFromTop (336));
+    grid.setBounds (b.removeFromTop (384));
     b.removeFromTop (8);
     auto bottom = b.removeFromTop (250);
     mascots.setBounds (bottom.removeFromRight (236));

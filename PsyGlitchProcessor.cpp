@@ -135,6 +135,33 @@ AudioProcessorValueTreeState::ParameterLayout PsyGlitchProcessor::createLayout()
     addF (l, "cbFb",    "Comb Feedback", 0.0f, 0.97f, 0.85f, fmtPct);
     addF (l, "cbDamp",  "Comb Damp", 0.0f, 1.0f, 0.3f, fmtPct);
     addF (l, "cbMix",   "Comb Mix", 0.0f, 1.0f, 0.7f, fmtPct);
+    // Phaser (stile Uhbik-P)
+    const StringArray bass { "Off", "Low", "Mid", "High" };
+    const StringArray waves { "Sine", "Triangle", "Saw Up", "Saw Down" };
+    addC (l, "phStages",   "Phaser Stages", { "6", "14", "28", "42" }, 1);
+    addF (l, "phSpectrum", "Phaser Spectrum", 40.0f, 10000.0f, 800.0f, fmtHz, 800.0f);
+    addF (l, "phDepth",    "Phaser Depth", 0.0f, 1.0f, 0.6f, fmtPct);
+    addF (l, "phFb",       "Phaser Feedback", -0.95f, 0.95f, 0.3f, fmtPct);
+    addF (l, "phMix",      "Phaser Mix", 0.0f, 1.0f, 0.5f, fmtPct);
+    addC (l, "phBass",     "Phaser Bass Sanctuary", bass, 1);
+    addC (l, "phRate",     "Phaser Rate", arr (kModRateNames, kNumModRates), 5);
+    addC (l, "phWave",     "Phaser Wave", waves, 0);
+    addF (l, "phPhase",    "Phaser Phase", 0.0f, 1.0f, 0.0f, [] (float v, int) { return String (roundToInt (v * 360.0f)) + " deg"; });
+    addF (l, "phOffset",   "Phaser Stereo Offset", 0.0f, 1.0f, 0.25f, [] (float v, int) { return String (roundToInt (v * 180.0f)) + " deg"; });
+
+    // Flanger (stile Uhbik-F)
+    addF (l, "fgDepth",   "Flanger Depth", 0.0f, 20.0f, 4.0f, fmtMs, 4.0f);
+    addF (l, "fgDelay",   "Flanger Delay", 0.0f, 10.0f, 0.5f, fmtMs, 2.0f);
+    addF (l, "fgMix",     "Flanger Mix", -1.0f, 1.0f, 1.0f, [] (float v, int) { const int p = roundToInt (v * 100.0f); return (p > 0 ? "+" : "") + String (p) + "%"; });
+    addF (l, "fgAutomix", "Flanger Automix", -1.0f, 1.0f, 0.0f, [] (float v, int) { const int p = roundToInt (v * 100.0f); return (p > 0 ? "+" : "") + String (p) + "%"; });
+    addF (l, "fgFb",      "Flanger Feedback", -0.95f, 0.95f, 0.5f, fmtPct);
+    addF (l, "fgDrive",   "Flanger Drive", 0.0f, 1.0f, 0.0f, fmtPct);
+    addC (l, "fgBass",    "Flanger Bass Sanctuary", bass, 1);
+    addC (l, "fgRate",    "Flanger Rate", arr (kModRateNames, kNumModRates), 0);
+    addC (l, "fgWave",    "Flanger Wave", waves, 1);
+    addF (l, "fgPhase",   "Flanger Phase", 0.0f, 1.0f, 0.0f, [] (float v, int) { return String (roundToInt (v * 360.0f)) + " deg"; });
+    addF (l, "fgOffset",  "Flanger Stereo Offset", 0.0f, 1.0f, 0.25f, [] (float v, int) { return String (roundToInt (v * 180.0f)) + " deg"; });
+
     addC (l, "ecDiv",   "Echo Time", arr (kEcDivNames, 6), 1);
     addF (l, "ecFb",    "Echo Feedback", 0.0f, 0.9f, 0.5f, fmtPct);
     addF (l, "ecTone",  "Echo Tone", 0.0f, 1.0f, 0.5f, fmtPct);
@@ -155,9 +182,9 @@ PsyGlitchProcessor::PsyGlitchProcessor()
     const uint32_t a[16] = { 0, 0, 0, 0, B (fxRetrig), B (fxRetrig) | B (fxFilter), 0, B (fxShuffle),
                              0, B (fxGater), B (fxGater) | B (fxPitch), 0, B (fxStretch), B (fxStretch), B (fxTape), B (fxTape) };
     const uint32_t b[16] = { B (fxRetrig), 0, B (fxRetrig), 0, B (fxShuffle), B (fxShuffle), B (fxShuffle) | B (fxEcho), B (fxShuffle),
-                             B (fxLooper), B (fxLooper) | B (fxFilter), B (fxLooper) | B (fxFilter), B (fxLooper) | B (fxFilter),
+                             B (fxLooper) | B (fxPhaser), B (fxLooper) | B (fxPhaser), B (fxLooper) | B (fxFilter), B (fxLooper) | B (fxFilter),
                              B (fxRetrig) | B (fxPitch), B (fxRetrig) | B (fxPitch), B (fxTape), B (fxTape) };
-    const uint32_t c[16] = { B (fxFreqShift), B (fxFreqShift), 0, 0, B (fxComb), B (fxComb) | B (fxGater), 0, 0,
+    const uint32_t c[16] = { B (fxFreqShift), B (fxFreqShift), B (fxFlanger), B (fxFlanger), B (fxComb), B (fxComb) | B (fxGater), 0, 0,
                              B (fxPitch) | B (fxStretch), B (fxPitch) | B (fxStretch), B (fxPitch), B (fxPitch),
                              B (fxEcho), 0, B (fxFilter) | B (fxReverse), B (fxFilter) | B (fxReverse) };
     for (int s = 0; s < 16; ++s) { setMask (0, s, a[s]); setMask (1, s, b[s]); setMask (2, s, c[s]); }
@@ -206,6 +233,12 @@ void PsyGlitchProcessor::readParams()
     p.fsFrom = v ("fsFrom"); p.fsTo = v ("fsTo"); p.fsMix = v ("fsMix");
     p.cbFreq = v ("cbFreq"); p.cbFb = v ("cbFb"); p.cbDamp = v ("cbDamp"); p.cbMix = v ("cbMix");
     p.ecDiv = iv ("ecDiv"); p.ecFb = v ("ecFb"); p.ecTone = v ("ecTone"); p.ecMix = v ("ecMix");
+    p.phStages = iv ("phStages"); p.phSpectrum = v ("phSpectrum"); p.phDepth = v ("phDepth"); p.phFb = v ("phFb");
+    p.phMix = v ("phMix"); p.phBass = iv ("phBass"); p.phRate = iv ("phRate"); p.phWave = iv ("phWave");
+    p.phPhase = v ("phPhase"); p.phOffset = v ("phOffset");
+    p.fgDepth = v ("fgDepth"); p.fgDelay = v ("fgDelay"); p.fgMix = v ("fgMix"); p.fgAutomix = v ("fgAutomix");
+    p.fgFb = v ("fgFb"); p.fgDrive = v ("fgDrive"); p.fgBass = iv ("fgBass"); p.fgRate = iv ("fgRate");
+    p.fgWave = iv ("fgWave"); p.fgPhase = v ("fgPhase"); p.fgOffset = v ("fgOffset");
 }
 
 void PsyGlitchProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
@@ -262,7 +295,7 @@ void PsyGlitchProcessor::copyPattern (int from, int to)
 void PsyGlitchProcessor::randomizePattern (int pat, bool addLayer)
 {
     using namespace pg;
-    const float weights[kNumFx] = { 3.0f, 2.5f, 1.6f, 1.0f, 1.2f, 1.2f, 1.5f, 1.2f, 0.9f, 0.7f, 0.6f, 0.5f };
+    const float weights[kNumFx] = { 3.0f, 2.5f, 1.6f, 1.0f, 1.2f, 1.2f, 1.5f, 1.2f, 0.9f, 0.7f, 0.6f, 0.8f, 0.9f, 0.5f };
     float total = 0.0f;
     for (float w : weights) total += w;
     const float density = apvts.getRawParameterValue ("density")->load();
@@ -293,6 +326,7 @@ void PsyGlitchProcessor::randomizePattern (int pat, bool addLayer)
 void PsyGlitchProcessor::getStateInformation (MemoryBlock& destData)
 {
     auto state = apvts.copyState();
+    state.setProperty ("fmt", 3, nullptr);
     for (int p = 0; p < pg::kNumPatterns; ++p)
     {
         StringArray steps;
@@ -309,6 +343,7 @@ void PsyGlitchProcessor::setStateInformation (const void* data, int sizeInBytes)
         if (xml->hasTagName (apvts.state.getType()))
         {
             auto vt = ValueTree::fromXml (*xml);
+            const bool oldFormat = (int) vt.getProperty ("fmt", 2) < 3; // v0.2: Echo era la lane 11
             for (int p = 0; p < pg::kNumPatterns; ++p)
             {
                 const auto str = vt.getProperty ("mask" + String (p)).toString();
@@ -316,7 +351,11 @@ void PsyGlitchProcessor::setStateInformation (const void* data, int sizeInBytes)
                 StringArray steps;
                 steps.addTokens (str, ",", "");
                 for (int s = 0; s < pg::kMaxSteps && s < steps.size(); ++s)
-                    setMask (p, s, (uint32_t) steps[s].getIntValue() & ((1u << pg::kNumFx) - 1u));
+                {
+                    uint32_t m = (uint32_t) steps[s].getIntValue();
+                    if (oldFormat && ((m >> 11) & 1u)) m = (m & ~(1u << 11)) | (1u << pg::fxEcho);
+                    setMask (p, s, m & ((1u << pg::kNumFx) - 1u));
+                }
             }
             apvts.replaceState (vt);
         }

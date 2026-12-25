@@ -1,7 +1,14 @@
-# PsyGlitch v0.2 - break machine (grafica Kykeon)
+# PsyGlitch v0.3 - break machine (grafica Kykeon)
 
 Multi-effetto a step sequencer per kick + basso, per i break della psytrance hi-tech.
 Sincronizzato al tempo di Cubase. Uscita pulita con limiter trasparente (-0.3 dBFS, lookahead 1.5 ms compensato).
+
+## Novita' v0.3
+- Phaser stile Uhbik-P: 6/14/28/42 stadi, Spectrum, Depth, Feedback +/-, Mix, Bass Sanctuary, LFO (Block/sync, onda, fase, offset stereo).
+- Flanger stile Uhbik-F: Depth 0-20 ms, Delay 0-10 ms, Mix +/- (negativo = inverte), Automix, Feedback +/-, Drive, Bass Sanctuary, LFO.
+  LFO "Block" = una spazzata per blocco del sequencer, ideale per i break.
+- Corretto: con lo Stretcher (e blocchi molto lunghi di Retrigger/Reverser) dopo un po' l'audio spariva.
+- Catena: ... Comb Reso > Phaser > Flanger > Echo. I pattern della v0.2 vengono convertiti.
 
 ## Novita' v0.2
 - Piu' effetti contemporaneamente: ogni effetto ha la sua lane; quelli attivi nello stesso step

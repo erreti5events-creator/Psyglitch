@@ -10,12 +10,17 @@
 
 namespace pg
 {
-constexpr int kNumFx = 12;
+constexpr int kNumFx = 14;
 enum Fx { fxRetrig = 0, fxShuffle, fxStretch, fxReverse, fxTape, fxLooper,
-          fxGater, fxFilter, fxPitch, fxFreqShift, fxComb, fxEcho };
+          fxGater, fxFilter, fxPitch, fxFreqShift, fxComb, fxPhaser, fxFlanger, fxEcho };
 static const char* const kFxNames[kNumFx] =
     { "Retrigger", "Shuffler", "Stretcher", "Reverser", "Tape Stop", "Looper",
-      "Gater", "Filter", "Pitch Grain", "Freq Shift", "Comb Reso", "Echo" };
+      "Gater", "Filter", "Pitch Grain", "Freq Shift", "Comb Reso", "Phaser", "Flanger", "Echo" };
+inline bool needsHistory (int fx)
+{
+    return fx == fxRetrig || fx == fxShuffle || fx == fxStretch || fx == fxReverse
+        || fx == fxTape || fx == fxLooper || fx == fxPitch;
+}
 
 constexpr int kMaxSteps = 32;
 constexpr int kNumPatterns = 4;
@@ -29,6 +34,12 @@ static const char* const kLpLenNames[]   = { "1/32", "1/16", "1/8", "1/4", "1/2"
 static const double      kLpLenBeats[]   = { 0.125, 0.25, 0.5, 1.0, 2.0, 4.0 };
 static const char* const kEcDivNames[]   = { "1/4", "1/8", "1/8D", "1/16", "1/8T", "1/16T" };
 static const double      kEcDivBeats[]   = { 1.0, 0.5, 0.75, 0.25, 1.0 / 3.0, 1.0 / 6.0 };
+// LFO di phaser/flanger: "Block" = un ciclo per blocco del sequencer
+constexpr int kNumModRates = 11;
+static const char* const kModRateNames[] = { "Block", "4/1", "2/1", "1/1", "1/2", "1/4", "1/8", "1/16", "1/32", "1/8T", "1/16T" };
+static const double      kModRateBeats[] = { 0.0, 16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25, 0.125, 1.0 / 3.0, 1.0 / 6.0 };
+static const int         kPhStages[]     = { 6, 14, 28, 42 };
+static const float       kBassHz[]       = { 0.0f, 90.0f, 180.0f, 360.0f };
 
 constexpr float kPi = 3.14159265358979f;
 inline float clampf (float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
@@ -71,6 +82,12 @@ struct Params
     float fsFrom = 150, fsTo = -400, fsMix = 1;
     float cbFreq = 220, cbFb = 0.85f, cbDamp = 0.3f, cbMix = 0.7f;
     int ecDiv = 1; float ecFb = 0.5f, ecTone = 0.5f, ecMix = 0.6f;
+    // Phaser (stile Uhbik-P)
+    int phStages = 1; float phSpectrum = 800, phDepth = 0.6f, phFb = 0.3f, phMix = 0.5f; int phBass = 1;
+    int phRate = 5, phWave = 0; float phPhase = 0, phOffset = 0.25f;
+    // Flanger (stile Uhbik-F)
+    float fgDepth = 4, fgDelay = 0.5f, fgMix = 1, fgAutomix = 0, fgFb = 0.5f, fgDrive = 0; int fgBass = 1;
+    int fgRate = 0, fgWave = 1; float fgPhase = 0, fgOffset = 0.25f;
 };
 
 //==============================================================================
@@ -238,7 +255,23 @@ public:
     void prepare (double sampleRate)
     {
         sr = sampleRate;
-        for (auto& ln : lanes) { ln.h.prepare (sr); ln.cur = ln.prev = Segment {}; ln.fadePos = 1; ln.modF[0].reset(); ln.modF[1].reset(); }
+        for (int i = 0; i < kNumFx; ++i)
+        {
+            auto& ln = lanes[i];
+            if (needsHistory (i)) ln.h.prepare (sr);
+            ln.cur = ln.prev = Segment {}; ln.fadePos = 1; ln.modF[0].reset(); ln.modF[1].reset();
+        }
+        int fneed = 1;
+        while (fneed < (int) (sr * 0.045) + 8) fneed <<= 1;
+        for (auto& f : flBuf) f.assign ((size_t) fneed, 0.0f);
+        fmask = fneed - 1; fw = 0;
+        for (int c = 0; c < 2; ++c)
+        {
+            std::fill (std::begin (phZ[c]), std::end (phZ[c]), 0.0f);
+            phLast[c] = fgLast[c] = fgDcX[c] = fgDcY[c] = 0.0f;
+            phSplit[c].reset(); fgSplit[c].reset();
+        }
+        maxAge = (int64_t) (0.35 * (double) lanes[fxRetrig].h.size);
         int cneed = 1;
         while (cneed < (int) (sr / 20.0) + 8) cneed <<= 1;
         comb[0].assign ((size_t) cneed, 0.0f); comb[1].assign ((size_t) cneed, 0.0f);
@@ -341,7 +374,14 @@ private:
             auto& ln = lanes[lane];
             const bool isLive = lane == live;
             const bool want = isLive || ((bits >> lane) & 1u);
-            if (want == ln.cur.intended && (! want || p.tie)) continue; // nessun cambiamento / blocco legato
+            if (want == ln.cur.intended)
+            {
+                if (! want) continue;
+                // blocco legato: continua finche' non finisce il suo run (e mai oltre maxAge,
+                // altrimenti gli effetti leggerebbero audio ormai uscito dalla memoria)
+                const double age = (double) (now - ln.cur.s0);
+                if (p.tie && age < ln.cur.L - 0.5 * stepS && age < (double) maxAge) continue;
+            }
 
             int runLen = 1;
             if (isLive) runLen = 16;
@@ -384,7 +424,7 @@ private:
     {
         auto& ln = lanes[lane];
         const float dl = l, dr = r;
-        ln.h.write (now, dl, dr);
+        if (needsHistory (lane)) ln.h.write (now, dl, dr);
 
         const float a = ln.fadePos < fadeLen ? (float) ln.fadePos / (float) fadeLen : 1.0f;
         if (ln.fadePos < fadeLen) ++ln.fadePos;
@@ -500,6 +540,71 @@ private:
                 cw = (cw + 1) & cmask;
                 break;
             }
+            case fxPhaser:
+            {
+                const int stages = kPhStages[std::clamp (p.phStages, 0, 3)];
+                const float split = kBassHz[std::clamp (p.phBass, 0, 3)];
+                const float gs = split > 0 ? std::tan (kPi * split / (float) sr) : 0.0f;
+                for (int c = 0; c < 2; ++c)
+                {
+                    const float x = c == 0 ? inL : inR;
+                    const float lfo = modLfo (p.phRate, p.phWave, p.phPhase + (c == 1 ? 0.5f * p.phOffset : 0.0f), ln);
+                    const float f = clampf (p.phSpectrum * std::exp2 (p.phDepth * 3.0f * lfo), 20.0f, 0.45f * (float) sr);
+                    const float t = std::tan (kPi * f / (float) sr);
+                    const float a = (t - 1.0f) / (t + 1.0f);
+                    const float low = split > 0 ? phSplit[c].process (x, gs, 1.414f, 0) : 0.0f;
+                    const float high = x - low;
+                    float v = high + p.phFb * phLast[c] / (1.0f + 0.5f * std::fabs (phLast[c]));
+                    for (int k = 0; k < stages; ++k)
+                    {
+                        const float y = a * v + phZ[c][k];
+                        phZ[c][k] = v - a * y;
+                        v = y;
+                    }
+                    phLast[c] = v;
+                    (c == 0 ? oL : oR) = low + high + (v - high) * p.phMix;
+                }
+                break;
+            }
+            case fxFlanger:
+            {
+                const float split = kBassHz[std::clamp (p.fgBass, 0, 3)];
+                const float gs = split > 0 ? std::tan (kPi * split / (float) sr) : 0.0f;
+                const float dcR = 1.0f - 2.0f * kPi * 10.0f / (float) sr;
+                for (int c = 0; c < 2; ++c)
+                {
+                    const float x = c == 0 ? inL : inR;
+                    const float lfo = modLfo (p.fgRate, p.fgWave, p.fgPhase + (c == 1 ? 0.5f * p.fgOffset : 0.0f), ln);
+                    const float ms = std::max (0.05f, p.fgDelay + p.fgDepth * (0.5f + 0.5f * lfo));
+                    const float d = clampf (ms * 0.001f * (float) sr + 1.0f, 1.0f, (float) (fmask - 4));
+                    // lettura cubica dalla linea di ritardo ("nastro B")
+                    const float pos = (float) fw - d + (float) (fmask + 1);
+                    const int ip = (int) pos; const float fr = pos - (float) ip;
+                    auto& b = flBuf[c];
+                    const float xm1 = b[(size_t) ((ip - 1) & fmask)], x0 = b[(size_t) (ip & fmask)];
+                    const float x1 = b[(size_t) ((ip + 1) & fmask)], x2 = b[(size_t) ((ip + 2) & fmask)];
+                    const float cc = (x1 - xm1) * 0.5f, vv = x0 - x1, wv = cc + vv;
+                    const float aa = wv + vv + (x2 - x0) * 0.5f, bb = wv + aa;
+                    float wet = (((aa * fr) - bb) * fr + cc) * fr + x0;
+                    const float wetRaw = wet;
+                    if (p.fgDrive > 0.0f) // seconda armonica, senza DC
+                    {
+                        const float h2 = wet * wet * p.fgDrive * 0.8f;
+                        const float dc = h2 - fgDcX[c] + dcR * fgDcY[c];
+                        fgDcX[c] = h2; fgDcY[c] = dc;
+                        wet += dc;
+                    }
+                    const float low = split > 0 ? fgSplit[c].process (x, gs, 1.414f, 0) : 0.0f;
+                    const float high = x - low;
+                    const float fbv = p.fgFb * fgLast[c];
+                    b[(size_t) fw] = high + fbv / (1.0f + 0.4f * std::fabs (fbv));
+                    fgLast[c] = wetRaw;
+                    const float m = clampf (p.fgMix + p.fgAutomix * lfo, -1.0f, 1.0f);
+                    (c == 0 ? oL : oR) = low + (high + m * wet) / (1.0f + 0.5f * std::fabs (m));
+                }
+                fw = (fw + 1) & fmask;
+                break;
+            }
             case fxStretch:
             {
                 const float x = 0.5f * (std::fabs (inL) + std::fabs (inR));
@@ -507,6 +612,24 @@ private:
                 break;
             }
             default: break;
+        }
+    }
+
+    float modLfo (int rateIdx, int wave, float phaseOffset, const Lane& ln) const
+    {
+        double ph;
+        const int ri = std::clamp (rateIdx, 0, kNumModRates - 1);
+        if (ri == 0) { const Segment* s = activeSeg (ln); ph = s ? progress (*s, now) : 0.0; }
+        else ph = ppq / kModRateBeats[ri];
+        ph += phaseOffset;
+        ph -= std::floor (ph);
+        const float f = (float) ph;
+        switch (wave)
+        {
+            case 1:  return 1.0f - 4.0f * std::fabs (f - 0.5f);
+            case 2:  return 2.0f * f - 1.0f;
+            case 3:  return 1.0f - 2.0f * f;
+            default: return -std::cos (2.0f * kPi * f);
         }
     }
 
@@ -575,7 +698,7 @@ private:
                             sl.src = s.lastSrc;
                         else
                         {
-                            const double maxBack = std::max (sl.len, (double) p.shRange * beatS);
+                            const double maxBack = std::max (sl.len, std::min ((double) p.shRange * beatS, 0.4 * (double) h.size - sl.len));
                             const double back = sl.len + rng.uni() * (maxBack - sl.len);
                             sl.src = absStart - back;
                         }
@@ -717,5 +840,11 @@ private:
     float fsPhase = 0, pitchPhase = 0, env = 0, envAtk = 0.99f, envRel = 0.999f;
     float mixS = 1, gainS = 1, smoothC = 0.99f;
     Limiter limiter;
+    int64_t maxAge = 1 << 18;
+    float phZ[2][42] {}, phLast[2] {};
+    SVF phSplit[2], fgSplit[2];
+    std::vector<float> flBuf[2];
+    int fmask = 0, fw = 0;
+    float fgLast[2] {}, fgDcX[2] {}, fgDcY[2] {};
 };
 } // namespace pg
