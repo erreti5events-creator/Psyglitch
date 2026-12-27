@@ -100,26 +100,70 @@ private:
     std::vector<juce::Rectangle<int>> separators;
 };
 
-class SeqGrid : public juce::Component, private juce::Timer
+// snap della timeline
+static const char* const kSnapNames[] = { "1 Bar", "1/2", "1/4", "1/8", "1/16", "1/32", "Off" };
+static const double      kSnapBeats[] = { 4.0, 2.0, 1.0, 0.5, 0.25, 0.125, 0.0 };
+
+// Timeline in stile arrangiamento: una riga per effetto, blocchi in posizione assoluta di progetto,
+// righe di automazione espandibili sotto ogni effetto.
+class Timeline : public juce::Component
 {
 public:
-    explicit SeqGrid (PsyGlitchProcessor& p);
+    explicit Timeline (PsyGlitchProcessor& p);
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
-    void mouseUp (const juce::MouseEvent&) override { paintMode = 0; }
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
-    void mouseExit (const juce::MouseEvent&) override { hoverLane = hoverStep = -1; }
+    void mouseExit (const juce::MouseEvent&) override { hoverLane = -1; hoverBlock = -1; repaint(); }
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+
+    int totalHeight();
+    double beatToX (double b) const;
+    double xToBeat (float x) const;
+    double viewBeats() const;
+    void zoomAround (float x, double factor);
+
     std::function<void (int)> onSelectLane;
+    std::function<void()> onLayoutChanged, onViewChanged;
     int selectedLane = 0;
+    static constexpr int headerW = 200, laneH = 32, autoH = 50;
+
 private:
-    void timerCallback() override { repaint(); }
-    bool cellAt (juce::Point<int> pos, int& lane, int& step) const;
-    juce::Rectangle<float> gridArea() const;
+    struct Row { int type = 0; int lane = 0; int autoIdx = -1; int y = 0, h = 0; }; // type 0 = effetto, 1 = automazione
+    void buildRows();
+    const Row* rowAt (int y) const;
+    double snapBeats() const;
+    double snapRound (double b) const;
+    double snapFloor (double b) const;
+    int blockAt (int lane, float x, int& edge) const; // edge: -1 sinistra, 1 destra, 0 corpo
+    int pointAt (const Row& r, juce::Point<float> pos) const;
+    float valueToY (const Row& r, float v) const { return (float) r.y + 8.0f + (1.0f - v) * (float) (r.h - 16); }
+    float yToValue (const Row& r, float y) const { return juce::jlimit (0.0f, 1.0f, 1.0f - (y - (float) r.y - 8.0f) / (float) (r.h - 16)); }
+    void showAddAutoMenu (int lane);
+
     PsyGlitchProcessor& proc;
-    int paintMode = 0; // 1 = disegna, -1 = cancella
-    int hoverLane = -1, hoverStep = -1, dragLane = 0;
-    static constexpr int labelW = 136, headerH = 20;
+    std::vector<Row> rows;
+    enum Drag { None, Create, Move, ResizeL, ResizeR, DragPoint };
+    Drag drag = None;
+    int dragLane = -1, dragBlock = -1, dragAuto = -1, dragPt = -1;
+    double dragOffset = 0, dragAnchor = 0;
+    int hoverLane = -1, hoverBlock = -1, hoverEdge = 0;
+};
+
+class Ruler : public juce::Component
+{
+public:
+    Ruler (PsyGlitchProcessor& p, Timeline& t) : proc (p), tl (t) {}
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent& e) override { lastX = e.position.x; }
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override { tl.zoomAround (e.position.x, w.deltaY > 0 ? 1.15 : 1.0 / 1.15); }
+private:
+    PsyGlitchProcessor& proc;
+    Timeline& tl;
+    float lastX = 0;
 };
 
 class Visual : public juce::Component, private juce::Timer
@@ -148,7 +192,7 @@ private:
 };
 } // namespace pgui
 
-class PsyGlitchEditor : public juce::AudioProcessorEditor, private juce::Timer
+class PsyGlitchEditor : public juce::AudioProcessorEditor, private juce::Timer, private juce::ScrollBar::Listener
 {
 public:
     explicit PsyGlitchEditor (PsyGlitchProcessor&);
@@ -158,22 +202,27 @@ public:
 
 private:
     void timerCallback() override;
+    void scrollBarMoved (juce::ScrollBar*, double newRangeStart) override;
     void selectLane (int lane);
-    void setPattern (int pat);
+    void layoutTimeline();
+    void updateScrollBar();
+    double editRangeStart() const;
 
     PsyGlitchProcessor& proc;
     pgui::Look look;
     pgui::Visual visual;
-    pgui::SeqGrid grid;
+    pgui::Timeline timeline;
+    pgui::Ruler ruler;
+    juce::Viewport viewport;
+    juce::ScrollBar hbar { false };
     pgui::Mascots mascots;
     pgui::Panel globalPanel { "GLOBAL", pgui::col::gold };
     std::vector<std::unique_ptr<pgui::Panel>> fxPanels;
-    juce::TextButton patBtn[4] { juce::TextButton ("A"), juce::TextButton ("B"), juce::TextButton ("C"), juce::TextButton ("D") };
-    juce::TextButton randomBtn { "RANDOM" }, layerBtn { "+LAYER" }, clearBtn { "CLEAR" }, copyBtn { "COPY" }, pasteBtn { "PASTE" };
+    juce::ComboBox snapBox;
+    juce::TextButton followBtn { "FOLLOW" }, zoomOut { "-" }, zoomIn { "+" };
+    juce::TextButton randomBtn { "RANDOM 4 BAR" }, layerBtn { "+LAYER" }, clearBtn { "CLEAR 4 BAR" };
     juce::TextButton scopeBtn { "SCOPE" }, waveBtn { "WAVE" };
-    uint32_t clipboard[pg::kMaxSteps] {};
-    bool hasClipboard = false;
-    int beatFrame = 0;
+    double lastPpq = -1.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PsyGlitchEditor)
 };

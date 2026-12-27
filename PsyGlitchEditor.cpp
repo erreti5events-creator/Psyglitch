@@ -324,165 +324,547 @@ void Panel::resized()
     }
 }
 
-//==============================================================================
-SeqGrid::SeqGrid (PsyGlitchProcessor& p) : proc (p) { startTimerHz (30); }
+//============================================================================== timeline
+Timeline::Timeline (PsyGlitchProcessor& p) : proc (p) {}
 
-Rectangle<float> SeqGrid::gridArea() const
+double Timeline::snapBeats() const { return kSnapBeats[jlimit (0, 6, proc.model().snap)]; }
+double Timeline::snapRound (double b) const { const double s = snapBeats(); return s > 0 ? std::round (b / s) * s : b; }
+double Timeline::snapFloor (double b) const { const double s = snapBeats(); return s > 0 ? std::floor (b / s) * s : b; }
+double Timeline::beatToX (double b) const { return (double) headerW + (b - proc.model().viewStart) * proc.model().ppb; }
+double Timeline::xToBeat (float x) const { return proc.model().viewStart + ((double) x - headerW) / proc.model().ppb; }
+double Timeline::viewBeats() const { return (double) jmax (1, getWidth() - headerW) / proc.model().ppb; }
+
+void Timeline::zoomAround (float x, double factor)
 {
-    return getLocalBounds().toFloat().reduced (10.0f, 8.0f).withTrimmedLeft ((float) labelW).withTrimmedTop ((float) headerH);
+    auto& m = proc.model();
+    const double anchor = xToBeat (jmax ((float) headerW, x));
+    m.ppb = jlimit (4.0, 320.0, m.ppb * factor);
+    m.viewStart = jmax (0.0, anchor - ((double) jmax ((float) headerW, x) - headerW) / m.ppb);
+    repaint();
+    if (onViewChanged) onViewChanged();
 }
 
-bool SeqGrid::cellAt (Point<int> pos, int& lane, int& step) const
+void Timeline::buildRows()
 {
-    const auto ga = gridArea();
-    if (! ga.contains (pos.toFloat())) return false;
-    step = jlimit (0, pg::kMaxSteps - 1, (int) (((float) pos.x - ga.getX()) / (ga.getWidth() / (float) pg::kMaxSteps)));
-    lane = jlimit (0, pg::kNumFx - 1, (int) (((float) pos.y - ga.getY()) / (ga.getHeight() / (float) pg::kNumFx)));
-    return true;
+    rows.clear();
+    int y = 0;
+    const auto& m = proc.model();
+    for (int l = 0; l < pg::kNumFx; ++l)
+    {
+        rows.push_back ({ 0, l, -1, y, laneH });
+        y += laneH;
+        if (m.expanded[l])
+            for (int a = 0; a < (int) m.autos.size(); ++a)
+                if (m.autos[(size_t) a].lane == l) { rows.push_back ({ 1, l, a, y, autoH }); y += autoH; }
+    }
 }
 
-void SeqGrid::paint (Graphics& g)
+int Timeline::totalHeight()
 {
-    drawPanelBg (g, getLocalBounds().toFloat());
-    const auto ga = gridArea();
-    const float cw = ga.getWidth() / (float) pg::kMaxSteps;
-    const float ch = ga.getHeight() / (float) pg::kNumFx;
-    const int pat = proc.currentPattern();
-    const int len = proc.patternLength();
-    const int playStep = proc.engine.vizStep.load();
+    const ScopedLock sl (proc.modelLock());
+    buildRows();
+    return rows.empty() ? 100 : rows.back().y + rows.back().h + 4;
+}
+
+const Timeline::Row* Timeline::rowAt (int y) const
+{
+    for (auto& r : rows) if (y >= r.y && y < r.y + r.h) return &r;
+    return nullptr;
+}
+
+int Timeline::blockAt (int lane, float x, int& edge) const
+{
+    const auto& v = proc.model().blocks[lane];
+    edge = 0;
+    for (int i = (int) v.size() - 1; i >= 0; --i)
+    {
+        const float x0 = (float) beatToX (v[(size_t) i].start), x1 = (float) beatToX (v[(size_t) i].start + v[(size_t) i].len);
+        if (x >= x0 - 2.0f && x <= x1 + 2.0f)
+        {
+            const float ew = jmin (8.0f, (x1 - x0) * 0.3f);
+            if (x < x0 + ew) edge = -1; else if (x > x1 - ew) edge = 1;
+            return i;
+        }
+    }
+    return -1;
+}
+
+int Timeline::pointAt (const Row& r, Point<float> pos) const
+{
+    const auto& pts = proc.model().autos[(size_t) r.autoIdx].pts;
+    for (int i = 0; i < (int) pts.size(); ++i)
+        if (Point<float> ((float) beatToX (pts[(size_t) i].beat), valueToY (r, pts[(size_t) i].v)).getDistanceFrom (pos) < 8.0f) return i;
+    return -1;
+}
+
+void Timeline::paint (Graphics& g)
+{
+    const ScopedLock sl (proc.modelLock());
+    buildRows();
+    const auto& m = proc.model();
+    const int W = getWidth();
+    g.fillAll (Colour (0xff120d1b));
+
+    const double vb = viewBeats();
+    const double b0 = m.viewStart, b1 = m.viewStart + vb;
     const uint32_t active = proc.engine.vizActive.load();
+    const double ppq = proc.engine.vizPpq.load();
 
-    // colonne di beat e numeri
-    g.setFont (uiFont (10.5f));
-    for (int s = 0; s < pg::kMaxSteps; ++s)
+    // ---------- griglia (solo area tempo)
     {
-        const float x = ga.getX() + (float) s * cw;
-        if ((s / 4) % 2 == 0 && s < len)
+        Graphics::ScopedSaveState ss (g);
+        g.reduceClipRegion (headerW, 0, W - headerW, getHeight());
+        const double sb = snapBeats();
+        const double sub = (sb > 0 && sb * m.ppb >= 7.0) ? sb : (m.ppb >= 7.0 ? 1.0 : 4.0);
+        for (double b = std::floor (b0 / sub) * sub; b <= b1 + sub; b += sub)
         {
-            g.setColour (Colours::white.withAlpha (0.025f));
-            g.fillRect (x, ga.getY(), cw, ga.getHeight());
+            const float x = (float) beatToX (b);
+            const bool bar = std::fmod (std::abs (b) + 1e-6, 4.0) < 1e-3;
+            const bool beat = std::fmod (std::abs (b) + 1e-6, 1.0) < 1e-3;
+            g.setColour (bar ? col::edge.brighter (0.25f) : (beat ? col::edge.withAlpha (0.8f) : col::edge.withAlpha (0.35f)));
+            g.fillRect (x, 0.0f, bar ? 1.5f : 1.0f, (float) getHeight());
         }
-        g.setColour (s == playStep ? col::gold : (s % 4 == 0 ? col::wheat : col::dim.withAlpha (0.55f)));
-        g.drawText (String (s + 1), (int) x, (int) (ga.getY() - (float) headerH), (int) cw, headerH, Justification::centred);
-    }
-
-    for (int lane = 0; lane < pg::kNumFx; ++lane)
-    {
-        const float y = ga.getY() + (float) lane * ch;
-        const auto lc = laneColour (lane);
-        const bool isActive = (active >> lane) & 1u;
-
-        // etichetta
-        auto lab = Rectangle<float> (ga.getX() - (float) labelW, y + 1.5f, (float) labelW - 8.0f, ch - 3.0f);
-        if (lane == selectedLane)
+        // barre alternate ogni 4 battute (frase)
+        for (double b = std::floor (b0 / 16.0) * 16.0; b <= b1; b += 32.0)
         {
-            g.setColour (lc.withAlpha (0.16f));
-            g.fillRoundedRectangle (lab, 6.0f);
-            g.setColour (lc.withAlpha (0.8f));
-            g.drawRoundedRectangle (lab, 6.0f, 1.2f);
-        }
-        if (isActive)
-        {
-            g.setColour (lc.withAlpha (0.35f));
-            g.fillEllipse (lab.getX() + 4.0f, lab.getCentreY() - 7.0f, 14.0f, 14.0f);
-        }
-        g.setColour (lc);
-        g.fillEllipse (lab.getX() + 7.0f, lab.getCentreY() - 4.0f, 8.0f, 8.0f);
-        g.setColour (lane == selectedLane || isActive ? col::text : col::wheat.withAlpha (0.85f));
-        g.setFont (uiFont (12.5f));
-        g.drawText (pg::kFxNames[lane], lab.withTrimmedLeft (24.0f).toNearestInt(), Justification::centredLeft);
-
-        // celle vuote
-        for (int s = 0; s < pg::kMaxSteps; ++s)
-        {
-            auto c = Rectangle<float> (ga.getX() + (float) s * cw, y, cw, ch).reduced (1.5f);
-            g.setColour (s < len ? col::cell : col::bg.withAlpha (0.6f));
-            g.fillRoundedRectangle (c, 4.0f);
+            g.setColour (Colours::white.withAlpha (0.018f));
+            g.fillRect ((float) beatToX (b), 0.0f, (float) (16.0 * m.ppb), (float) getHeight());
         }
 
-        // blocchi: step consecutivi uniti in una barra (come i blocchi legati)
-        int s = 0;
-        while (s < pg::kMaxSteps)
+        for (auto& r : rows)
         {
-            if (! proc.getStep (pat, s, lane)) { ++s; continue; }
-            int e = s;
-            while (e + 1 < pg::kMaxSteps && proc.getStep (pat, e + 1, lane)) ++e;
-            auto bar = Rectangle<float> (ga.getX() + (float) s * cw, y, (float) (e - s + 1) * cw, ch).reduced (1.5f, 2.5f);
-            const bool inPat = s < len;
-            const bool playing = isActive && playStep >= s && playStep <= e;
-            const auto base = inPat ? lc : lc.withAlpha (0.3f);
-            if (playing)
+            const auto lc = laneColour (r.lane);
+            if (r.type == 0)
             {
-                g.setColour (lc.withAlpha (0.35f));
-                g.fillRoundedRectangle (bar.expanded (2.0f), 7.0f);
+                const auto& v = m.blocks[r.lane];
+                for (int i = 0; i < (int) v.size(); ++i)
+                {
+                    const auto& bl = v[(size_t) i];
+                    if (bl.start + bl.len < b0 || bl.start > b1) continue;
+                    auto rect = Rectangle<float> ((float) beatToX (bl.start), (float) r.y + 3.0f, (float) (bl.len * m.ppb), (float) r.h - 6.0f);
+                    const bool playingNow = ((active >> r.lane) & 1u) && ppq >= bl.start && ppq < bl.start + bl.len;
+                    if (playingNow)
+                    {
+                        g.setColour (lc.withAlpha (0.35f));
+                        g.fillRoundedRectangle (rect.expanded (2.5f), 8.0f);
+                    }
+                    g.setGradientFill (ColourGradient (lc.brighter (0.3f), 0, rect.getY(), lc.darker (0.25f), 0, rect.getBottom(), false));
+                    g.fillRoundedRectangle (rect, 6.0f);
+                    g.setColour (Colours::white.withAlpha (0.28f));
+                    g.fillRoundedRectangle (rect.getX() + 4.0f, rect.getY() + 2.5f, jmax (0.0f, rect.getWidth() - 8.0f), 2.5f, 1.2f);
+                    g.setColour (Colours::black.withAlpha (0.35f));
+                    g.drawRoundedRectangle (rect, 6.0f, 1.0f);
+                    if (rect.getWidth() > 70.0f)
+                    {
+                        g.setColour (col::bg.withAlpha (0.85f));
+                        g.setFont (uiFont (11.5f));
+                        g.drawText (pg::kFxNames[r.lane], rect.reduced (8.0f, 0.0f).toNearestInt(), Justification::centredLeft);
+                    }
+                    if (r.lane == hoverLane && i == hoverBlock)
+                    {
+                        g.setColour (Colours::white.withAlpha (0.7f));
+                        g.drawRoundedRectangle (rect, 6.0f, 1.5f);
+                        g.setColour (Colours::white.withAlpha (0.8f));
+                        g.fillRoundedRectangle (rect.getX() + 2.0f, rect.getCentreY() - 7.0f, 3.0f, 14.0f, 1.5f);
+                        g.fillRoundedRectangle (rect.getRight() - 5.0f, rect.getCentreY() - 7.0f, 3.0f, 14.0f, 1.5f);
+                    }
+                }
             }
-            g.setGradientFill (ColourGradient (base.brighter (0.25f), bar.getX(), bar.getY(), base.darker (0.15f), bar.getX(), bar.getBottom(), false));
-            g.fillRoundedRectangle (bar, 5.0f);
-            g.setColour (Colours::white.withAlpha (inPat ? 0.28f : 0.08f));
-            g.fillRoundedRectangle (bar.getX() + 4.0f, bar.getY() + 2.0f, bar.getWidth() - 8.0f, 2.5f, 1.2f);
-            // segni degli step dentro il blocco
-            g.setColour (Colours::black.withAlpha (0.18f));
-            for (int k = s + 1; k <= e; ++k)
-                g.fillRect (ga.getX() + (float) k * cw - 0.5f, bar.getY() + 5.0f, 1.0f, bar.getHeight() - 10.0f);
-            s = e + 1;
+            else
+            {
+                g.setColour (Colours::black.withAlpha (0.25f));
+                g.fillRect (headerW, r.y, W - headerW, r.h);
+                for (auto& bl : m.blocks[r.lane])
+                {
+                    g.setColour (lc.withAlpha (0.08f));
+                    g.fillRect ((float) beatToX (bl.start), (float) r.y, (float) (bl.len * m.ppb), (float) r.h);
+                }
+                const auto& au = m.autos[(size_t) r.autoIdx];
+                auto pts = au.pts;
+                std::sort (pts.begin(), pts.end(), [] (const auto& a, const auto& b) { return a.beat < b.beat; });
+                if (! pts.empty())
+                {
+                    Path line, fill;
+                    const float yFirst = valueToY (r, pts.front().v);
+                    line.startNewSubPath ((float) headerW, yFirst);
+                    for (auto& pt : pts) line.lineTo ((float) beatToX (pt.beat), valueToY (r, pt.v));
+                    line.lineTo ((float) W, valueToY (r, pts.back().v));
+                    fill = line;
+                    fill.lineTo ((float) W, (float) (r.y + r.h - 4));
+                    fill.lineTo ((float) headerW, (float) (r.y + r.h - 4));
+                    fill.closeSubPath();
+                    g.setColour (lc.withAlpha (0.15f));
+                    g.fillPath (fill);
+                    g.setColour (lc);
+                    g.strokePath (line, PathStrokeType (1.8f, PathStrokeType::curved, PathStrokeType::rounded));
+                    for (auto& pt : pts)
+                    {
+                        const float x = (float) beatToX (pt.beat), y = valueToY (r, pt.v);
+                        g.setColour (col::bg);
+                        g.fillEllipse (x - 5.0f, y - 5.0f, 10.0f, 10.0f);
+                        g.setColour (lc);
+                        g.drawEllipse (x - 5.0f, y - 5.0f, 10.0f, 10.0f, 2.0f);
+                    }
+                }
+                else
+                {
+                    g.setColour (col::dim);
+                    g.setFont (uiFont (11.0f, false));
+                    g.drawText ("clicca per aggiungere punti", headerW + 12, r.y, 260, r.h, Justification::centredLeft);
+                }
+            }
         }
 
-        if (lane == hoverLane && hoverStep >= 0)
+        // playhead
+        if (ppq >= b0 && ppq <= b1)
         {
-            g.setColour (Colours::white.withAlpha (0.35f));
-            g.drawRoundedRectangle (Rectangle<float> (ga.getX() + (float) hoverStep * cw, y, cw, ch).reduced (1.5f), 4.0f, 1.2f);
+            const float x = (float) beatToX (ppq);
+            g.setColour (col::text.withAlpha (0.18f));
+            g.fillRect (x - 3.0f, 0.0f, 6.0f, (float) getHeight());
+            g.setColour (col::text);
+            g.fillRect (x - 1.0f, 0.0f, 2.0f, (float) getHeight());
         }
     }
 
-    if (len < pg::kMaxSteps)
+    // ---------- intestazioni delle righe
+    for (auto& r : rows)
     {
-        g.setColour (col::red.withAlpha (0.8f));
-        g.fillRoundedRectangle (ga.getX() + (float) len * cw - 1.5f, ga.getY(), 3.0f, ga.getHeight(), 1.5f);
+        const auto lc = laneColour (r.lane);
+        g.setColour (r.type == 0 ? col::panel : col::panel.darker (0.25f));
+        g.fillRect (0, r.y, headerW, r.h);
+        g.setColour (col::edge.withAlpha (0.6f));
+        g.fillRect (0, r.y + r.h - 1, W, 1);
+        if (r.type == 0)
+        {
+            const bool isSel = r.lane == selectedLane, isAct = (active >> r.lane) & 1u;
+            if (isSel)
+            {
+                g.setColour (lc.withAlpha (0.14f));
+                g.fillRect (0, r.y, headerW, r.h);
+                g.setColour (lc);
+                g.fillRect (0, r.y, 3, r.h);
+            }
+            // triangolo espandi
+            Path tri;
+            const float cx = 14.0f, cy = (float) r.y + (float) r.h * 0.5f;
+            if (m.expanded[r.lane]) tri.addTriangle (cx - 5, cy - 3, cx + 5, cy - 3, cx, cy + 4);
+            else tri.addTriangle (cx - 3, cy - 5, cx - 3, cy + 5, cx + 4, cy);
+            g.setColour (col::wheat);
+            g.fillPath (tri);
+            if (isAct) { g.setColour (lc.withAlpha (0.4f)); g.fillEllipse (25.0f, cy - 8.0f, 16.0f, 16.0f); }
+            g.setColour (lc);
+            g.fillEllipse (29.0f, cy - 4.0f, 8.0f, 8.0f);
+            g.setColour (isSel || isAct ? col::text : col::wheat);
+            g.setFont (uiFont (13.0f));
+            g.drawText (pg::kFxNames[r.lane], 44, r.y, 100, r.h, Justification::centredLeft);
+            int nA = 0;
+            for (auto& a : m.autos) if (a.lane == r.lane) ++nA;
+            auto pill = Rectangle<float> ((float) headerW - 54.0f, cy - 9.0f, 46.0f, 18.0f);
+            g.setColour (m.expanded[r.lane] ? lc.withAlpha (0.25f) : col::cell);
+            g.fillRoundedRectangle (pill, 9.0f);
+            g.setColour (m.expanded[r.lane] ? col::text : col::dim);
+            g.setFont (uiFont (10.5f));
+            g.drawText (m.expanded[r.lane] ? "+ AUTO" : (nA > 0 ? "AUTO " + String (nA) : "AUTO"), pill.toNearestInt(), Justification::centred);
+        }
+        else
+        {
+            const auto& au = m.autos[(size_t) r.autoIdx];
+            const auto& defs = pg::autoParams (au.lane);
+            const String name = au.param >= 0 && au.param < (int) defs.size() ? String (defs[(size_t) au.param].label) : String ("?");
+            g.setColour (lc.withAlpha (0.6f));
+            g.fillRect (22, r.y + 6, 2, r.h - 12);
+            g.setColour (col::text);
+            g.setFont (uiFont (12.0f));
+            g.drawText (name, 32, r.y, headerW - 64, r.h, Justification::centredLeft);
+            g.setColour (col::dim);
+            g.setFont (uiFont (16.0f));
+            g.drawText (juce::CharPointer_UTF8 ("\xc3\x97"), headerW - 30, r.y, 22, r.h, Justification::centred);
+        }
     }
-    if (playStep >= 0 && playStep < len)
-    {
-        const float x = ga.getX() + (float) playStep * cw;
-        g.setColour (col::gold.withAlpha (0.10f));
-        g.fillRoundedRectangle (x, ga.getY(), cw, ga.getHeight(), 4.0f);
-        g.setColour (col::gold.withAlpha (0.8f));
-        g.drawRoundedRectangle (x, ga.getY(), cw, ga.getHeight(), 4.0f, 1.5f);
-    }
+    g.setColour (col::edge);
+    g.fillRect (headerW - 1, 0, 1, getHeight());
 }
 
-void SeqGrid::mouseMove (const MouseEvent& e)
+void Timeline::showAddAutoMenu (int lane)
 {
-    int lane, step;
-    if (cellAt (e.getPosition(), lane, step)) { hoverLane = lane; hoverStep = step; }
-    else hoverLane = hoverStep = -1;
+    PopupMenu menu;
+    const auto& defs = pg::autoParams (lane);
+    {
+        const ScopedLock sl (proc.modelLock());
+        for (int i = 0; i < (int) defs.size(); ++i)
+        {
+            bool used = false;
+            for (auto& a : proc.model().autos) if (a.lane == lane && a.param == i) used = true;
+            menu.addItem (i + 1, defs[(size_t) i].label, ! used && (int) proc.model().autos.size() < pg::kMaxAuto);
+        }
+    }
+    menu.showMenuAsync (PopupMenu::Options().withTargetComponent (this).withMousePosition(), [this, lane] (int res)
+    {
+        if (res <= 0) return;
+        const auto& d = pg::autoParams (lane);
+        TimelineModel::Auto a;
+        a.lane = lane; a.param = res - 1;
+        float v = 0.5f;
+        if (auto* prm = proc.apvts.getParameter (d[(size_t) (res - 1)].id)) v = prm->getValue();
+        a.pts.push_back ({ std::floor (proc.model().viewStart / 4.0) * 4.0, v }); // parte dal valore attuale
+        {
+            const ScopedLock sl (proc.modelLock());
+            proc.model().autos.push_back (a);
+            proc.model().expanded[lane] = true;
+        }
+        proc.publish();
+        if (onLayoutChanged) onLayoutChanged();
+        repaint();
+    });
 }
 
-void SeqGrid::mouseDown (const MouseEvent& e)
+void Timeline::mouseDown (const MouseEvent& e)
 {
-    const auto ga = gridArea();
-    const auto pos = e.getPosition();
-    if ((float) pos.x < ga.getX() && (float) pos.y >= ga.getY())
+    buildRows();
+    const Row* rp = rowAt (e.y);
+    if (rp == nullptr) return;
+    const Row r = *rp;
+    auto& m = proc.model();
+
+    if (e.x < headerW)
     {
-        selectedLane = jlimit (0, pg::kNumFx - 1, (int) (((float) pos.y - ga.getY()) / (ga.getHeight() / (float) pg::kNumFx)));
-        if (onSelectLane) onSelectLane (selectedLane);
+        if (r.type == 0)
+        {
+            if (e.x < 24)
+            {
+                { const ScopedLock sl (proc.modelLock()); m.expanded[r.lane] = ! m.expanded[r.lane]; }
+                if (onLayoutChanged) onLayoutChanged();
+            }
+            else if (e.x > headerW - 56)
+            {
+                if (! m.expanded[r.lane]) { { const ScopedLock sl (proc.modelLock()); m.expanded[r.lane] = true; } if (onLayoutChanged) onLayoutChanged(); }
+                else showAddAutoMenu (r.lane);
+            }
+            selectedLane = r.lane;
+            if (onSelectLane) onSelectLane (r.lane);
+        }
+        else if (e.x > headerW - 32)
+        {
+            { const ScopedLock sl (proc.modelLock()); m.autos.erase (m.autos.begin() + r.autoIdx); }
+            proc.publish();
+            if (onLayoutChanged) onLayoutChanged();
+        }
+        else { selectedLane = r.lane; if (onSelectLane) onSelectLane (r.lane); }
+        repaint();
         return;
     }
-    int lane, step;
-    if (! cellAt (pos, lane, step)) return;
-    const int pat = proc.currentPattern();
-    const bool erase = e.mods.isRightButtonDown() || e.mods.isCtrlDown() || proc.getStep (pat, step, lane);
-    paintMode = erase ? -1 : 1;
-    dragLane = lane;
-    proc.setStep (pat, step, lane, paintMode > 0);
-    if (selectedLane != lane) { selectedLane = lane; if (onSelectLane) onSelectLane (lane); }
+
+    const double beat = jmax (0.0, xToBeat (e.position.x));
+    if (r.type == 0)
+    {
+        if (selectedLane != r.lane) { selectedLane = r.lane; if (onSelectLane) onSelectLane (r.lane); }
+        int edge = 0;
+        const int bi = blockAt (r.lane, e.position.x, edge);
+        const ScopedLock sl (proc.modelLock());
+        auto& v = m.blocks[r.lane];
+        dragLane = r.lane;
+        if (bi >= 0 && (e.mods.isRightButtonDown() || e.mods.isCtrlDown()))
+        {
+            v.erase (v.begin() + bi);
+            drag = None;
+        }
+        else if (bi >= 0)
+        {
+            dragBlock = bi;
+            drag = edge < 0 ? ResizeL : (edge > 0 ? ResizeR : Move);
+            dragOffset = beat - v[(size_t) bi].start;
+            dragAnchor = v[(size_t) bi].start + v[(size_t) bi].len;
+        }
+        else if (! e.mods.isRightButtonDown())
+        {
+            const double sb = snapBeats() > 0 ? snapBeats() : 0.25;
+            const double st = snapBeats() > 0 ? snapFloor (beat) : beat;
+            v.push_back ({ st, sb });
+            dragBlock = (int) v.size() - 1;
+            dragAnchor = st;
+            drag = Create;
+        }
+    }
+    else
+    {
+        const ScopedLock sl (proc.modelLock());
+        auto& pts = m.autos[(size_t) r.autoIdx].pts;
+        const int pi = pointAt (r, e.position);
+        dragAuto = r.autoIdx;
+        if (pi >= 0 && (e.mods.isRightButtonDown() || e.mods.isCtrlDown())) { pts.erase (pts.begin() + pi); drag = None; }
+        else if (pi >= 0) { dragPt = pi; drag = DragPoint; }
+        else if (! e.mods.isRightButtonDown())
+        {
+            pts.push_back ({ snapRound (beat), yToValue (r, e.position.y) });
+            dragPt = (int) pts.size() - 1;
+            drag = DragPoint;
+        }
+        dragLane = r.lane;
+    }
+    proc.publish();
+    repaint();
 }
 
-void SeqGrid::mouseDrag (const MouseEvent& e)
+void Timeline::mouseDrag (const MouseEvent& e)
 {
-    if (paintMode == 0) return;
-    int lane, step;
-    if (! cellAt (e.getPosition(), lane, step)) return;
-    proc.setStep (proc.currentPattern(), step, dragLane, paintMode > 0); // trascinando resti sulla stessa lane
-    hoverLane = dragLane; hoverStep = step;
+    if (drag == None) return;
+    auto& m = proc.model();
+    const double beat = jmax (0.0, xToBeat (e.position.x));
+    const double minLen = snapBeats() > 0 ? snapBeats() : 1.0 / 32.0;
+    {
+        const ScopedLock sl (proc.modelLock());
+        if (drag == DragPoint)
+        {
+            auto& pts = m.autos[(size_t) dragAuto].pts;
+            if (dragPt < 0 || dragPt >= (int) pts.size()) return;
+            const Row* rp = nullptr;
+            for (auto& r : rows) if (r.type == 1 && r.autoIdx == dragAuto) rp = &r;
+            pts[(size_t) dragPt].beat = snapRound (beat);
+            if (rp) pts[(size_t) dragPt].v = yToValue (*rp, e.position.y);
+        }
+        else
+        {
+            auto& v = m.blocks[dragLane];
+            if (dragBlock < 0 || dragBlock >= (int) v.size()) return;
+            auto& b = v[(size_t) dragBlock];
+            if (drag == Move) b.start = jmax (0.0, snapRound (beat - dragOffset));
+            else if (drag == ResizeR || drag == Create)
+            {
+                const double end = jmax (b.start + minLen, snapBeats() > 0 ? std::ceil ((beat - 1e-9) / snapBeats()) * snapBeats() : beat);
+                b.len = end - b.start;
+            }
+            else if (drag == ResizeL)
+            {
+                const double st = jlimit (0.0, dragAnchor - minLen, snapRound (beat));
+                b.start = st; b.len = dragAnchor - st;
+            }
+        }
+    }
+    proc.publish();
+    repaint();
+}
+
+void Timeline::mouseUp (const MouseEvent&)
+{
+    if (drag == None) return;
+    {
+        const ScopedLock sl (proc.modelLock());
+        if (drag == DragPoint)
+        {
+            auto& pts = proc.model().autos[(size_t) dragAuto].pts;
+            std::sort (pts.begin(), pts.end(), [] (const auto& a, const auto& b) { return a.beat < b.beat; });
+        }
+        else proc.normaliseLane (dragLane);
+    }
+    drag = None;
+    proc.publish();
+    repaint();
+}
+
+void Timeline::mouseDoubleClick (const MouseEvent& e)
+{
+    buildRows();
+    const Row* rp = rowAt (e.y);
+    if (rp == nullptr || e.x < headerW) return;
+    {
+        const ScopedLock sl (proc.modelLock());
+        if (rp->type == 0)
+        {
+            int edge = 0;
+            const int bi = blockAt (rp->lane, e.position.x, edge);
+            if (bi >= 0) proc.model().blocks[rp->lane].erase (proc.model().blocks[rp->lane].begin() + bi);
+        }
+        else
+        {
+            const int pi = pointAt (*rp, e.position);
+            auto& pts = proc.model().autos[(size_t) rp->autoIdx].pts;
+            if (pi >= 0) pts.erase (pts.begin() + pi);
+        }
+    }
+    drag = None;
+    proc.publish();
+    repaint();
+}
+
+void Timeline::mouseMove (const MouseEvent& e)
+{
+    buildRows();
+    const Row* rp = rowAt (e.y);
+    hoverLane = -1; hoverBlock = -1; hoverEdge = 0;
+    if (rp != nullptr && rp->type == 0 && e.x >= headerW)
+    {
+        hoverBlock = blockAt (rp->lane, e.position.x, hoverEdge);
+        if (hoverBlock >= 0) hoverLane = rp->lane;
+    }
+    setMouseCursor (hoverBlock >= 0 ? (hoverEdge != 0 ? MouseCursor::LeftRightResizeCursor : MouseCursor::DraggingHandCursor) : MouseCursor::NormalCursor);
+    repaint();
+}
+
+void Timeline::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w)
+{
+    if (e.mods.isCommandDown() || e.mods.isCtrlDown())
+    {
+        zoomAround (e.position.x, w.deltaY > 0 ? 1.15 : 1.0 / 1.15);
+        return;
+    }
+    if (e.mods.isShiftDown() || std::abs (w.deltaX) > std::abs (w.deltaY))
+    {
+        const float d = std::abs (w.deltaX) > std::abs (w.deltaY) ? w.deltaX : w.deltaY;
+        proc.model().viewStart = jmax (0.0, proc.model().viewStart - (double) d * viewBeats() * 0.25);
+        repaint();
+        if (onViewChanged) onViewChanged();
+        return;
+    }
+    Component::mouseWheelMove (e, w); // scroll verticale nel viewport
+}
+
+//============================================================================== righello
+void Ruler::paint (Graphics& g)
+{
+    const auto& m = proc.model();
+    g.fillAll (col::panel);
+    g.setColour (col::edge);
+    g.fillRect (0, getHeight() - 1, getWidth(), 1);
+    g.setColour (col::dim);
+    g.setFont (uiFont (11.0f, false));
+    g.drawText ("battuta", 10, 0, Timeline::headerW - 20, getHeight(), Justification::centredLeft);
+
+    Graphics::ScopedSaveState ss (g);
+    g.reduceClipRegion (Timeline::headerW, 0, getWidth() - Timeline::headerW, getHeight());
+    const double b0 = m.viewStart, b1 = m.viewStart + tl.viewBeats();
+    int barStep = 1;
+    while (barStep * 4.0 * m.ppb < 46.0) barStep *= 2;
+    for (int bar = (int) std::floor (b0 / 4.0); bar * 4.0 <= b1 + 4.0; ++bar)
+    {
+        const float x = (float) tl.beatToX (bar * 4.0);
+        if (bar % barStep == 0)
+        {
+            g.setColour (col::wheat);
+            g.fillRect (x, 6.0f, 1.0f, (float) getHeight() - 6.0f);
+            g.setFont (uiFont (12.0f));
+            g.drawText (String (bar + 1), (int) x + 4, 0, 50, getHeight() - 6, Justification::centredLeft);
+        }
+        if (m.ppb >= 10.0)
+            for (int bt = 1; bt < 4; ++bt)
+            {
+                g.setColour (col::dim.withAlpha (0.6f));
+                g.fillRect ((float) tl.beatToX (bar * 4.0 + bt), (float) getHeight() - 7.0f, 1.0f, 6.0f);
+            }
+    }
+    const double ppq = proc.engine.vizPpq.load();
+    const float x = (float) tl.beatToX (ppq);
+    Path tri;
+    tri.addTriangle (x - 6.0f, 0.0f, x + 6.0f, 0.0f, x, 9.0f);
+    g.setColour (col::text);
+    g.fillPath (tri);
+}
+
+void Ruler::mouseDrag (const MouseEvent& e)
+{
+    auto& m = proc.model();
+    m.viewStart = jmax (0.0, m.viewStart - (double) (e.position.x - lastX) / m.ppb);
+    lastX = e.position.x;
+    tl.repaint(); repaint();
 }
 
 //==============================================================================
@@ -556,28 +938,32 @@ void Visual::paint (Graphics& g)
 
     auto& e = proc.engine;
     const double ppq = e.vizPpq.load();
-    const double stepBeats = pg::kStepDivBeats[jlimit (0, 2, (int) std::lround (proc.apvts.getRawParameterValue ("stepDiv")->load()))];
-    const int stepsPerBar = (int) std::round (4.0 / stepBeats);
     const double barStart = std::floor (ppq / 4.0) * 4.0;
-    const int64 firstStep = (int64) std::floor (barStart / stepBeats + 1.0e-9);
-    const int len = proc.patternLength();
-    const int pat = proc.currentPattern();
-    for (int k = 0; k < stepsPerBar; ++k)
     {
-        const int s = (int) (((firstStep + k) % len + len) % len);
-        const uint32_t m = proc.getMask (pat, s);
-        const float x0 = plot.getX() + plot.getWidth() * (float) k / (float) stepsPerBar;
-        const float x1 = plot.getX() + plot.getWidth() * (float) (k + 1) / (float) stepsPerBar;
+        const ScopedLock sl (proc.modelLock());
         int stripe = 0;
         for (int fx = 0; fx < pg::kNumFx; ++fx)
-            if ((m >> fx) & 1u)
+        {
+            bool any = false;
+            for (auto& bl : proc.model().blocks[fx])
             {
+                const double s0 = std::max (bl.start, barStart), s1 = std::min (bl.start + bl.len, barStart + 4.0);
+                if (s1 <= s0) continue;
+                any = true;
+                const float x0 = plot.getX() + plot.getWidth() * (float) ((s0 - barStart) / 4.0);
+                const float x1 = plot.getX() + plot.getWidth() * (float) ((s1 - barStart) / 4.0);
                 g.setColour (laneColour (fx).withAlpha (0.10f));
                 g.fillRect (x0, plot.getY(), x1 - x0, plot.getHeight());
                 g.setColour (laneColour (fx));
                 g.fillRect (x0 + 1.0f, plot.getBottom() - 3.0f - (float) stripe * 4.0f, x1 - x0 - 2.0f, 3.0f);
-                ++stripe;
             }
+            if (any) ++stripe;
+        }
+        for (int bt = 1; bt < 4; ++bt)
+        {
+            g.setColour (col::edge);
+            g.fillRect (plot.getX() + plot.getWidth() * (float) bt / 4.0f, plot.getY(), 1.0f, plot.getHeight());
+        }
     }
 
     float peak = 1.0e-4f;
@@ -614,7 +1000,7 @@ void Visual::paint (Graphics& g)
     g.fillRoundedRectangle (phx - 1.0f, plot.getY(), 2.0f, plot.getHeight(), 1.0f);
 
     g.setColour (col::wheat);
-    g.drawText ("WAVEFORM  -  1 bar   in (grigio)  out (oro)", getLocalBounds().reduced (14, 4).removeFromTop (20), Justification::centredLeft);
+    g.drawText ("WAVEFORM  -  battuta corrente   in (grigio)  out (oro)", getLocalBounds().reduced (14, 4).removeFromTop (20), Justification::centredLeft);
 }
 
 //==============================================================================
@@ -721,29 +1107,36 @@ void drawPixelText (Graphics& g, const String& text, int x, int y, int px, Colou
 } // namespace
 
 PsyGlitchEditor::PsyGlitchEditor (PsyGlitchProcessor& p)
-    : AudioProcessorEditor (&p), proc (p), visual (p), grid (p), mascots (p)
+    : AudioProcessorEditor (&p), proc (p), visual (p), timeline (p), ruler (p, timeline), mascots (p)
 {
     using namespace pgui;
     setLookAndFeel (&look);
     auto& st = proc.apvts;
 
     addAndMakeVisible (visual);
-    addAndMakeVisible (grid);
+    addAndMakeVisible (ruler);
+    viewport.setViewedComponent (&timeline, false);
+    viewport.setScrollBarsShown (true, false);
+    viewport.setScrollBarThickness (10);
+    addAndMakeVisible (viewport);
+    hbar.addListener (this);
+    hbar.setAutoHide (false);
+    hbar.setColour (ScrollBar::thumbColourId, col::violet.withAlpha (0.7f));
+    addAndMakeVisible (hbar);
     addAndMakeVisible (mascots);
 
-    globalPanel.maxCellWidth = 92;
+    timeline.onSelectLane = [this] (int lane) { selectLane (lane); };
+    timeline.onLayoutChanged = [this] { layoutTimeline(); };
+    timeline.onViewChanged = [this] { ruler.repaint(); updateScrollBar(); };
+
+    globalPanel.maxCellWidth = 90;
     globalPanel.add<Knob> (st, "mix", "Mix", col::gold);
     globalPanel.add<Knob> (st, "outDb", "Output", col::gold);
     globalPanel.add<ToggleCell> (st, "limiter", "Limiter");
     globalPanel.addGap();
-    globalPanel.add<ChoiceCell> (st, "stepDiv", "Step");
-    globalPanel.add<Knob> (st, "patLen", "Length", col::gold);
-    globalPanel.add<ToggleCell> (st, "tie", "Tie");
-    globalPanel.add<Knob> (st, "xfade", "X-Fade", col::gold);
-    globalPanel.addGap();
-    globalPanel.add<Knob> (st, "chance", "Chance", col::gold);
-    globalPanel.add<Knob> (st, "density", "Rnd Density", col::gold);
     globalPanel.add<ChoiceCell> (st, "liveFx", "Live FX");
+    globalPanel.add<Knob> (st, "xfade", "X-Fade", col::gold);
+    globalPanel.add<Knob> (st, "density", "Rnd Density", col::gold);
     addAndMakeVisible (globalPanel);
 
     auto addModMix = [&] (Panel* P, const String& pre, Colour c)
@@ -757,45 +1150,26 @@ PsyGlitchEditor::PsyGlitchEditor (PsyGlitchProcessor& p)
         P->add<Knob> (st, pre + "Pan", "Pan", c);
         P->add<Knob> (st, pre + "Vol", "Volume", c);
     };
-
     for (int fx = 0; fx < pg::kNumFx; ++fx)
     {
         auto pnl = std::make_unique<Panel> (String (pg::kFxNames[fx]).toUpperCase(), laneColour (fx));
-        pnl->subtitle = "catena " + String (fx + 1) + "/" + String (pg::kNumFx) + "  -  gli effetti attivi insieme lavorano in serie, dall'alto in basso";
+        pnl->subtitle = "valori base: le automazioni nella timeline li sostituiscono";
         const auto c = laneColour (fx);
         auto* P = pnl.get();
         switch (fx)
         {
             case pg::fxRetrig:
-                P->add<ChoiceCell> (st, "rtMode", "Timing");
-                P->add<Knob> (st, "rtInit", "Initial Spd", c);
-                P->add<Knob> (st, "rtFinal", "Final Spd", c);
-                P->add<Knob> (st, "rtTrans", "Transition", c);
-                P->add<Knob> (st, "rtDecay", "Decay", c);
-                P->add<Knob> (st, "rtPitch", "Pitch", c);
-                addModMix (P, "rt", c);
-                break;
+                P->add<ChoiceCell> (st, "rtMode", "Timing"); P->add<Knob> (st, "rtInit", "Initial Spd", c); P->add<Knob> (st, "rtFinal", "Final Spd", c);
+                P->add<Knob> (st, "rtTrans", "Transition", c); P->add<Knob> (st, "rtDecay", "Decay", c); P->add<Knob> (st, "rtPitch", "Pitch", c);
+                addModMix (P, "rt", c); break;
             case pg::fxShuffle:
-                P->add<ChoiceCell> (st, "shMode", "Timing");
-                P->add<Knob> (st, "shMin", "Min Time", c);
-                P->add<Knob> (st, "shMax", "Max Time", c);
-                P->add<Knob> (st, "shRange", "Range", c);
-                P->add<Knob> (st, "shShuffle", "Shuffle", c);
-                P->add<Knob> (st, "shRepeat", "Repeat", c);
-                P->add<Knob> (st, "shRev", "Reverse", c);
-                addModMix (P, "sh", c);
-                break;
+                P->add<ChoiceCell> (st, "shMode", "Timing"); P->add<Knob> (st, "shMin", "Min Time", c); P->add<Knob> (st, "shMax", "Max Time", c);
+                P->add<Knob> (st, "shRange", "Range", c); P->add<Knob> (st, "shShuffle", "Shuffle", c); P->add<Knob> (st, "shRepeat", "Repeat", c);
+                P->add<Knob> (st, "shRev", "Reverse", c); addModMix (P, "sh", c); break;
             case pg::fxStretch:
-                P->add<ChoiceCell> (st, "stMode", "Mode");
-                P->add<Knob> (st, "stSpeed", "Speed", c);
-                P->add<Knob> (st, "stGrain", "Grain Size", c);
-                P->add<Knob> (st, "stJitter", "Jitter", c);
-                P->add<Knob> (st, "stSmooth", "Smoothing", c);
-                P->add<Knob> (st, "stGmDepth", "GM Depth", c);
-                P->add<Knob> (st, "stGmAtk", "GM Attack", c);
-                P->add<Knob> (st, "stGmRel", "GM Release", c);
-                addModMix (P, "st", c);
-                break;
+                P->add<ChoiceCell> (st, "stMode", "Mode"); P->add<Knob> (st, "stSpeed", "Speed", c); P->add<Knob> (st, "stGrain", "Grain Size", c);
+                P->add<Knob> (st, "stJitter", "Jitter", c); P->add<Knob> (st, "stSmooth", "Smoothing", c); P->add<Knob> (st, "stGmDepth", "GM Depth", c);
+                P->add<Knob> (st, "stGmAtk", "GM Attack", c); P->add<Knob> (st, "stGmRel", "GM Release", c); addModMix (P, "st", c); break;
             case pg::fxReverse:   P->add<Knob> (st, "rvSpeed", "Speed", c); break;
             case pg::fxTape:      P->add<ChoiceCell> (st, "tpMode", "Mode"); P->add<Knob> (st, "tpTime", "Time", c); P->add<Knob> (st, "tpCurve", "Curve", c); break;
             case pg::fxLooper:    P->add<ChoiceCell> (st, "lpLen", "Length"); break;
@@ -805,104 +1179,113 @@ PsyGlitchEditor::PsyGlitchEditor (PsyGlitchProcessor& p)
             case pg::fxFreqShift: P->add<Knob> (st, "fsFrom", "From", c); P->add<Knob> (st, "fsTo", "To", c); P->add<Knob> (st, "fsMix", "Mix", c); break;
             case pg::fxComb:      P->add<Knob> (st, "cbFreq", "Freq", c); P->add<Knob> (st, "cbFb", "Feedback", c); P->add<Knob> (st, "cbDamp", "Damp", c); P->add<Knob> (st, "cbMix", "Mix", c); break;
             case pg::fxPhaser:
-                P->add<ChoiceCell> (st, "phStages", "Stages");
-                P->add<Knob> (st, "phSpectrum", "Spectrum", c);
-                P->add<Knob> (st, "phDepth", "Depth", c);
-                P->add<Knob> (st, "phFb", "Feedback", c);
-                P->add<Knob> (st, "phMix", "Mix", c);
-                P->add<ChoiceCell> (st, "phBass", "Bass Sanct.");
-                P->addGap();
-                P->add<ChoiceCell> (st, "phRate", "LFO Rate");
-                P->add<ChoiceCell> (st, "phWave", "Wave");
-                P->add<Knob> (st, "phPhase", "Phase", c);
-                P->add<Knob> (st, "phOffset", "St. Offset", c);
-                break;
+                P->add<ChoiceCell> (st, "phStages", "Stages"); P->add<Knob> (st, "phSpectrum", "Spectrum", c); P->add<Knob> (st, "phDepth", "Depth", c);
+                P->add<Knob> (st, "phFb", "Feedback", c); P->add<Knob> (st, "phMix", "Mix", c); P->add<ChoiceCell> (st, "phBass", "Bass Sanct.");
+                P->addGap(); P->add<ChoiceCell> (st, "phRate", "LFO Rate"); P->add<ChoiceCell> (st, "phWave", "Wave");
+                P->add<Knob> (st, "phPhase", "Phase", c); P->add<Knob> (st, "phOffset", "St. Offset", c); break;
             case pg::fxFlanger:
-                P->add<Knob> (st, "fgDepth", "Depth", c);
-                P->add<Knob> (st, "fgDelay", "Delay", c);
-                P->add<Knob> (st, "fgMix", "Mix", c);
-                P->add<Knob> (st, "fgAutomix", "Automix", c);
-                P->add<Knob> (st, "fgFb", "Feedback", c);
-                P->add<Knob> (st, "fgDrive", "Drive", c);
-                P->add<ChoiceCell> (st, "fgBass", "Bass Sanct.");
-                P->addGap();
-                P->add<ChoiceCell> (st, "fgRate", "LFO Rate");
-                P->add<ChoiceCell> (st, "fgWave", "Wave");
-                P->add<Knob> (st, "fgPhase", "Phase", c);
-                P->add<Knob> (st, "fgOffset", "St. Offset", c);
-                break;
+                P->add<Knob> (st, "fgDepth", "Depth", c); P->add<Knob> (st, "fgDelay", "Delay", c); P->add<Knob> (st, "fgMix", "Mix", c);
+                P->add<Knob> (st, "fgAutomix", "Automix", c); P->add<Knob> (st, "fgFb", "Feedback", c); P->add<Knob> (st, "fgDrive", "Drive", c);
+                P->add<ChoiceCell> (st, "fgBass", "Bass Sanct."); P->addGap(); P->add<ChoiceCell> (st, "fgRate", "LFO Rate");
+                P->add<ChoiceCell> (st, "fgWave", "Wave"); P->add<Knob> (st, "fgPhase", "Phase", c); P->add<Knob> (st, "fgOffset", "St. Offset", c); break;
             case pg::fxEcho:      P->add<ChoiceCell> (st, "ecDiv", "Time"); P->add<Knob> (st, "ecFb", "Feedback", c); P->add<Knob> (st, "ecTone", "Tone", c); P->add<Knob> (st, "ecMix", "Mix", c); break;
             default: break;
         }
         addChildComponent (P);
         fxPanels.push_back (std::move (pnl));
     }
-    grid.onSelectLane = [this] (int lane) { selectLane (lane); };
 
-    for (int i = 0; i < 4; ++i)
-    {
-        patBtn[i].onClick = [this, i] { setPattern (i); };
-        addAndMakeVisible (patBtn[i]);
-    }
-    randomBtn.setTooltip ("Pattern casuale, un effetto alla volta");
-    layerBtn.setTooltip ("Aggiunge un altro strato casuale: piu' effetti insieme");
-    randomBtn.onClick = [this] { proc.randomizePattern (proc.currentPattern(), false); };
-    layerBtn.onClick  = [this] { proc.randomizePattern (proc.currentPattern(), true); };
-    clearBtn.onClick  = [this] { proc.clearPattern (proc.currentPattern()); };
-    copyBtn.onClick   = [this]
-    {
-        const int pat = proc.currentPattern();
-        for (int s = 0; s < pg::kMaxSteps; ++s) clipboard[s] = proc.getMask (pat, s);
-        hasClipboard = true;
-    };
-    pasteBtn.onClick  = [this]
-    {
-        if (! hasClipboard) return;
-        const int pat = proc.currentPattern();
-        for (int s = 0; s < pg::kMaxSteps; ++s) proc.setMask (pat, s, clipboard[s]);
-    };
+    for (int i = 0; i < 7; ++i) snapBox.addItem (pgui::kSnapNames[i], i + 1);
+    snapBox.setSelectedId (proc.model().snap + 1, dontSendNotification);
+    snapBox.onChange = [this] { proc.model().snap = snapBox.getSelectedId() - 1; timeline.repaint(); };
+    snapBox.setTooltip ("Griglia di aggancio dei blocchi");
+    addAndMakeVisible (snapBox);
+    followBtn.setClickingTogglesState (true);
+    followBtn.setToggleState (proc.model().follow, dontSendNotification);
+    followBtn.onClick = [this] { proc.model().follow = followBtn.getToggleState(); };
+    followBtn.setTooltip ("La timeline segue il cursore di Cubase / Ableton");
+    zoomOut.onClick = [this] { timeline.zoomAround ((float) Timeline::headerW, 1.0 / 1.4); };
+    zoomIn.onClick  = [this] { timeline.zoomAround ((float) Timeline::headerW, 1.4); };
+    randomBtn.setTooltip ("Riempie 4 battute (dove sta il cursore o all'inizio della vista) con un break casuale");
+    randomBtn.onClick = [this] { proc.randomizeRange (editRangeStart(), 16.0, false); proc.publish(); timeline.repaint(); };
+    layerBtn.onClick  = [this] { proc.randomizeRange (editRangeStart(), 16.0, true); proc.publish(); timeline.repaint(); };
+    clearBtn.onClick  = [this] { proc.clearRange (editRangeStart(), 16.0); proc.publish(); timeline.repaint(); };
     scopeBtn.onClick = [this] { visual.mode = 0; scopeBtn.setToggleState (true, dontSendNotification); waveBtn.setToggleState (false, dontSendNotification); };
     waveBtn.onClick  = [this] { visual.mode = 1; waveBtn.setToggleState (true, dontSendNotification); scopeBtn.setToggleState (false, dontSendNotification); };
     waveBtn.setToggleState (true, dontSendNotification);
-    for (auto* b : { &randomBtn, &layerBtn, &clearBtn, &copyBtn, &pasteBtn, &scopeBtn, &waveBtn })
+    for (auto* b : { &followBtn, &zoomOut, &zoomIn, &randomBtn, &layerBtn, &clearBtn, &scopeBtn, &waveBtn })
         addAndMakeVisible (b);
 
-    selectLane (0);
-    timerCallback();
-    startTimerHz (24);
-    setSize (1240, 860);
+    selectLane (pg::fxFilter);
+    startTimerHz (30);
+    setResizable (true, true);
+    setResizeLimits (1100, 760, 2200, 1400);
+    setSize (1280, 860);
 }
 
 PsyGlitchEditor::~PsyGlitchEditor()
 {
+    hbar.removeListener (this);
     setLookAndFeel (nullptr);
+}
+
+double PsyGlitchEditor::editRangeStart() const
+{
+    const double ppq = proc.hostPlaying.load() ? proc.engine.vizPpq.load() : proc.model().viewStart;
+    return std::floor (std::max (0.0, ppq) / 4.0) * 4.0;
 }
 
 void PsyGlitchEditor::selectLane (int lane)
 {
     for (int i = 0; i < (int) fxPanels.size(); ++i)
         fxPanels[(size_t) i]->setVisible (i == lane);
-    grid.selectedLane = lane;
+    timeline.selectedLane = lane;
+    timeline.repaint();
 }
 
-void PsyGlitchEditor::setPattern (int pat)
+void PsyGlitchEditor::layoutTimeline()
 {
-    if (auto* prm = proc.apvts.getParameter ("pattern"))
+    timeline.setSize (viewport.getWidth() - viewport.getScrollBarThickness(), jmax (viewport.getHeight(), timeline.totalHeight()));
+    timeline.repaint();
+}
+
+void PsyGlitchEditor::updateScrollBar()
+{
+    double end = 64.0;
     {
-        prm->beginChangeGesture();
-        prm->setValueNotifyingHost (prm->convertTo0to1 ((float) pat));
-        prm->endChangeGesture();
+        const ScopedLock sl (proc.modelLock());
+        for (auto& v : proc.model().blocks) for (auto& b : v) end = std::max (end, b.start + b.len);
     }
+    const double vb = timeline.viewBeats();
+    end = std::max (end + 32.0, proc.model().viewStart + vb + 16.0);
+    hbar.setRangeLimits (0.0, end, dontSendNotification);
+    hbar.setCurrentRange (proc.model().viewStart, vb, dontSendNotification);
+}
+
+void PsyGlitchEditor::scrollBarMoved (ScrollBar*, double newRangeStart)
+{
+    proc.model().viewStart = jmax (0.0, newRangeStart);
+    timeline.repaint();
+    ruler.repaint();
 }
 
 void PsyGlitchEditor::timerCallback()
 {
-    const int pat = proc.currentPattern();
-    for (int i = 0; i < 4; ++i)
-        if (patBtn[i].getToggleState() != (i == pat))
-            patBtn[i].setToggleState (i == pat, dontSendNotification);
-    ++beatFrame;
-    repaint (0, 0, 470, 70); // maialino del titolo
+    // FOLLOW: la vista segue il cursore del DAW quando suona
+    const double ppq = proc.engine.vizPpq.load();
+    auto& m = proc.model();
+    if (m.follow && proc.hostPlaying.load() && ppq != lastPpq)
+    {
+        const double vb = timeline.viewBeats();
+        if (ppq < m.viewStart || ppq > m.viewStart + vb * 0.85)
+            m.viewStart = std::max (0.0, std::floor ((ppq - vb * 0.1) / 4.0) * 4.0);
+    }
+    lastPpq = ppq;
+    if (snapBox.getSelectedId() != m.snap + 1) snapBox.setSelectedId (m.snap + 1, dontSendNotification);
+    timeline.repaint();
+    ruler.repaint();
+    updateScrollBar();
+    repaint (0, 0, 470, 64);
 }
 
 void PsyGlitchEditor::paint (Graphics& g)
@@ -910,52 +1293,56 @@ void PsyGlitchEditor::paint (Graphics& g)
     using namespace pgui;
     g.setGradientFill (ColourGradient (Colour (0xff15101f), 0.0f, 0.0f, col::bg, 0.0f, (float) getHeight(), false));
     g.fillAll();
-
     drawPixelText (g, "PSYGLITCH", 20, 16, 4, col::gold, col::red);
     drawPixelText (g, "KYKEON", 20 + 9 * 6 * 4 + 14, 22, 2, col::violet, col::teal);
     g.setColour (col::dim);
     g.setFont (uiFont (11.0f, false));
-    g.drawText ("break machine v0.3", 20 + 9 * 6 * 4 + 14, 38, 150, 14, Justification::centredLeft);
-
-    // maialino che salta a tempo accanto al titolo
+    g.drawText ("timeline v0.4", 20 + 9 * 6 * 4 + 14, 38, 150, 14, Justification::centredLeft);
     const double ppq = proc.engine.vizPpq.load();
     const float hop = std::abs (std::sin (MathConstants<float>::pi * (float) (ppq - std::floor (ppq))));
     drawSprite (g, pgui::kPig, 14, 400.0f, 22.0f - hop * 8.0f, 2.5f);
+    // cornice della timeline
+    g.setColour (col::edge);
+    g.drawRoundedRectangle (ruler.getBounds().getUnion (hbar.getBounds()).toFloat().expanded (2.0f), 8.0f, 1.0f);
 }
 
 void PsyGlitchEditor::resized()
 {
     auto b = getLocalBounds().reduced (12, 0);
-    auto header = b.removeFromTop (70).reduced (0, 19);
-    header.removeFromLeft (470);
-    waveBtn.setBounds (header.removeFromRight (70));
+    auto header = b.removeFromTop (64).reduced (0, 18);
+    header.removeFromLeft (450);
+    waveBtn.setBounds (header.removeFromRight (64));
     header.removeFromRight (4);
-    scopeBtn.setBounds (header.removeFromRight (70));
-    header.removeFromRight (20);
-    pasteBtn.setBounds (header.removeFromRight (62));
+    scopeBtn.setBounds (header.removeFromRight (64));
+    header.removeFromRight (16);
+    clearBtn.setBounds (header.removeFromRight (104));
     header.removeFromRight (4);
-    copyBtn.setBounds (header.removeFromRight (58));
+    layerBtn.setBounds (header.removeFromRight (70));
     header.removeFromRight (4);
-    clearBtn.setBounds (header.removeFromRight (62));
-    header.removeFromRight (4);
-    layerBtn.setBounds (header.removeFromRight (72));
-    header.removeFromRight (4);
-    randomBtn.setBounds (header.removeFromRight (78));
-    header.removeFromRight (20);
-    for (int i = 3; i >= 0; --i)
-    {
-        patBtn[i].setBounds (header.removeFromRight (34));
-        header.removeFromRight (4);
-    }
+    randomBtn.setBounds (header.removeFromRight (112));
+    header.removeFromRight (16);
+    zoomIn.setBounds (header.removeFromRight (30));
+    header.removeFromRight (3);
+    zoomOut.setBounds (header.removeFromRight (30));
+    header.removeFromRight (8);
+    followBtn.setBounds (header.removeFromRight (78));
+    header.removeFromRight (8);
+    snapBox.setBounds (header.removeFromRight (84));
 
-    visual.setBounds (b.removeFromTop (128));
+    visual.setBounds (b.removeFromTop (104));
     b.removeFromTop (8);
-    grid.setBounds (b.removeFromTop (384));
-    b.removeFromTop (8);
-    auto bottom = b.removeFromTop (250);
+    auto bottom = b.removeFromBottom (248);
+    b.removeFromBottom (8);
+    ruler.setBounds (b.removeFromTop (26));
+    hbar.setBounds (b.removeFromBottom (14).withTrimmedLeft (pgui::Timeline::headerW));
+    viewport.setBounds (b);
+    layoutTimeline();
+    updateScrollBar();
+
+    bottom.removeFromBottom (8);
     mascots.setBounds (bottom.removeFromRight (236));
     bottom.removeFromRight (8);
-    auto fxArea = bottom.removeFromTop (121);
+    auto fxArea = bottom.removeFromTop (118);
     for (auto& pnl : fxPanels) pnl->setBounds (fxArea);
     bottom.removeFromTop (8);
     globalPanel.setBounds (bottom);

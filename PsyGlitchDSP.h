@@ -214,6 +214,7 @@ struct Segment
     bool on = false, intended = false;
     int64_t s0 = 0;
     double L = 1;
+    double startPpq = 0, lenB = 1; // posizione del blocco nella timeline (in quarti)
     uint32_t seed = 1;
     // retrigger
     double rtStart = 0, rtLen = 0; int rtK = 0;
@@ -229,14 +230,42 @@ struct Lane
     int fadePos = 1;
     History h;
     SVF modF[2];
+    // cache della ricerca nella timeline
+    double cacheLo = 1, cacheHi = 0; int cacheId = -1;
+    int curId = -1; double curStart = 0;
 };
+
+//============================================================================== timeline
+// Blocchi in posizione assoluta di progetto (quarti). Lunghezza infinita: conta solo dove sono.
+constexpr int kMaxBlocks = 512, kMaxAuto = 32, kMaxPts = 256;
+struct Block { double start = 0, len = 0; };
+struct APt { double beat = 0; float v = 0; };
+struct AutoLane { int lane = 0, param = 0, n = 0; APt pts[kMaxPts]; };
+struct Arrangement
+{
+    int version = 0;
+    int nBlocks[kNumFx] {};
+    Block blocks[kNumFx][kMaxBlocks];
+    int nAuto = 0;
+    AutoLane autos[kMaxAuto];
+};
+// valore di un'automazione in una posizione (lineare tra i punti, costante fuori)
+inline float evalAuto (const AutoLane& a, double beat)
+{
+    if (a.n <= 0) return 0.0f;
+    if (beat <= a.pts[0].beat) return a.pts[0].v;
+    if (beat >= a.pts[a.n - 1].beat) return a.pts[a.n - 1].v;
+    int lo = 0, hi = a.n - 1;
+    while (hi - lo > 1) { const int m = (lo + hi) / 2; if (a.pts[m].beat <= beat) lo = m; else hi = m; }
+    const double span = a.pts[hi].beat - a.pts[lo].beat;
+    const float t = span > 1e-9 ? (float) ((beat - a.pts[lo].beat) / span) : 1.0f;
+    return a.pts[lo].v + (a.pts[hi].v - a.pts[lo].v) * t;
+}
 
 //==============================================================================
 class Engine
 {
 public:
-    std::atomic<uint32_t> pattern[kNumPatterns][kMaxSteps];
-
     // grafica
     static constexpr int kScopeSize = 1 << 17;
     std::vector<float> scope;
@@ -248,7 +277,6 @@ public:
 
     Engine()
     {
-        for (auto& p : pattern) for (auto& s : p) s.store (0u);
         scope.assign ((size_t) kScopeSize, 0.0f);
     }
 
@@ -279,7 +307,8 @@ public:
         echo[0].assign ((size_t) (sr * 3.0) + 8, 0.0f); echo[1].assign ((size_t) (sr * 3.0) + 8, 0.0f);
         ew = 0; cw = 0;
         limiter.prepare (sr);
-        now = 0; ppq = 0; curStepIdx = INT64_MIN; curBeat = INT64_MIN; lastBin = -1;
+        now = 0; ppq = 0; curStepIdx = INT64_MIN; curBeat = INT64_MIN; lastBin = -1; arrVersion = -1;
+        for (auto& ln : lanes) { ln.cacheLo = 1; ln.cacheHi = 0; ln.curId = -1; ln.curStart = 0; }
         fadeLen = 1;
         svf[0].reset(); svf[1].reset();
         fsPhase = 0; pitchPhase = 0; combLp[0] = combLp[1] = 0; ecLp[0] = ecLp[1] = 0; env = 0;
@@ -288,14 +317,12 @@ public:
 
     int latency() const { return limiter.la; }
 
-    void process (float* L, float* R, int n, const Params& prm, double bpmIn, double hostPpq, bool playing)
+    void process (float* L, float* R, int n, const Params& prm, double bpmIn, double hostPpq, bool playing, const Arrangement* arr)
     {
         p = prm;
         const double bpm = std::clamp (bpmIn, 30.0, 400.0);
         beatS = 60.0 / bpm * sr;
         if (playing) ppq = hostPpq;
-        const double stepBeats = kStepDivBeats[std::clamp (p.stepDiv, 0, 2)];
-        const double stepS = stepBeats * beatS;
         fadeLen = std::max (1, (int) (p.xfadeMs * 0.001 * sr));
         const float gainT = std::pow (10.0f, p.outDb * 0.05f);
         const float ceiling = 0.966f;
@@ -308,8 +335,7 @@ public:
         for (int i = 0; i < n; ++i)
         {
             const float inL = L[i], inR = R[i];
-            const int64_t stepIdx = (int64_t) std::floor (ppq / stepBeats + 1.0e-9);
-            if (stepIdx != curStepIdx) onStep (stepIdx, stepS);
+            updateLanes (arr, playing);
 
             float l = inL, r = inR;
             active = 0;
@@ -358,52 +384,74 @@ public:
     }
 
 private:
-    // ---------------------------------------------------------------- sequencer
-    void onStep (int64_t stepIdx, double stepS)
+    // ---------------------------------------------------------------- timeline
+    void lookup (const Arrangement& a, int lane, Lane& ln) const
     {
-        curStepIdx = stepIdx;
-        const int patLen = std::clamp (p.patLen, 1, kMaxSteps);
-        const int pat = std::clamp (p.pattern, 0, kNumPatterns - 1);
-        const int sIn = (int) (((stepIdx % patLen) + patLen) % patLen);
-        vizStep.store (sIn);
-        const int live = p.liveFx > 0 ? std::min (p.liveFx - 1, kNumFx - 1) : -1;
-        const uint32_t bits = pattern[pat][sIn].load();
-
-        for (int lane = 0; lane < kNumFx; ++lane)
+        const int n = std::clamp (a.nBlocks[lane], 0, kMaxBlocks);
+        const Block* bl = a.blocks[lane];
+        int lo = 0, hi = n; // primo blocco con start > ppq
+        while (lo < hi) { const int m = (lo + hi) / 2; if (bl[m].start <= ppq) lo = m + 1; else hi = m; }
+        const int idx = lo - 1;
+        if (idx >= 0 && ppq < bl[idx].start + bl[idx].len)
         {
-            auto& ln = lanes[lane];
-            const bool isLive = lane == live;
-            const bool want = isLive || ((bits >> lane) & 1u);
-            if (want == ln.cur.intended)
-            {
-                if (! want) continue;
-                // blocco legato: continua finche' non finisce il suo run (e mai oltre maxAge,
-                // altrimenti gli effetti leggerebbero audio ormai uscito dalla memoria)
-                const double age = (double) (now - ln.cur.s0);
-                if (p.tie && age < ln.cur.L - 0.5 * stepS && age < (double) maxAge) continue;
-            }
-
-            int runLen = 1;
-            if (isLive) runLen = 16;
-            else if (want)
-                for (int k = 1; k < patLen; ++k)
-                {
-                    if ((pattern[pat][(sIn + k) % patLen].load() >> lane) & 1u) ++runLen;
-                    else break;
-                }
-
-            ln.prev = ln.cur;
-            ln.fadePos = 0;
-            ln.cur = Segment {};
-            ln.cur.intended = want;
-            ln.cur.on = want && (isLive || rng.uni() < p.chance);
-            ln.cur.s0 = now;
-            ln.cur.L = std::max (1.0, runLen * stepS);
-            ln.cur.seed = rng.next();
+            ln.cacheId = idx; ln.cacheLo = bl[idx].start; ln.cacheHi = bl[idx].start + bl[idx].len;
+        }
+        else
+        {
+            ln.cacheId = -1;
+            ln.cacheLo = idx >= 0 ? bl[idx].start + bl[idx].len : -1.0e18;
+            ln.cacheHi = idx + 1 < n ? bl[idx + 1].start : 1.0e18;
         }
     }
 
-    static float progress (const Segment& s, int64_t now) { return clampf ((float) ((double) (now - s.s0) / s.L), 0.0f, 1.0f); }
+    void beginSeg (Lane& ln, bool want, double bs, double bl, bool forceNow)
+    {
+        ln.prev = ln.cur;
+        ln.fadePos = 0;
+        ln.cur = Segment {};
+        ln.cur.intended = want;
+        ln.cur.on = want;
+        ln.cur.startPpq = bs;
+        ln.cur.lenB = std::max (1.0e-3, bl);
+        ln.cur.L = std::max (1.0, bl * beatS);
+        // se entri dall'inizio del blocco resta allineato; se salti a meta' blocco parte da qui
+        const double off = ppq - bs;
+        ln.cur.s0 = (! forceNow && want && off >= 0.0 && off < 0.04) ? now - (int64_t) (off * beatS) : now;
+        ln.cur.seed = rng.next();
+    }
+
+    void updateLanes (const Arrangement* a, bool playing)
+    {
+        if (a != nullptr && a->version != arrVersion)
+        {
+            arrVersion = a->version;
+            for (auto& ln : lanes) { ln.cacheLo = 1; ln.cacheHi = 0; }
+        }
+        const int live = p.liveFx > 0 ? std::min (p.liveFx - 1, kNumFx - 1) : -1;
+        for (int lane = 0; lane < kNumFx; ++lane)
+        {
+            auto& ln = lanes[lane];
+            int id = -1; double bs = 0, bl = 0;
+            if (playing && a != nullptr)
+            {
+                if (! (ppq >= ln.cacheLo && ppq < ln.cacheHi)) lookup (*a, lane, ln);
+                id = ln.cacheId;
+                if (id >= 0) { bs = a->blocks[lane][id].start; bl = a->blocks[lane][id].len; }
+            }
+            if (lane == live && id < 0) { id = -2; bs = std::floor (ppq / 4.0) * 4.0; bl = 4.0; } // Live FX: blocchi di 1 battuta
+            const bool want = id != -1;
+            if (want == ln.cur.intended && (! want || (id == ln.curId && bs == ln.curStart)))
+            {
+                // blocchi molto lunghi: riparte prima che l'audio esca dalla memoria
+                if (want && (now - ln.cur.s0) > maxAge) beginSeg (ln, true, bs, bl, true);
+                continue;
+            }
+            ln.curId = id; ln.curStart = bs;
+            beginSeg (ln, want, bs, bl, false);
+        }
+    }
+
+    float progress (const Segment& s) const { return clampf ((float) ((ppq - s.startPpq) / s.lenB), 0.0f, 1.0f); }
 
     const Segment* activeSeg (const Lane& ln) const
     {
@@ -476,7 +524,7 @@ private:
             case fxFilter:
             {
                 float cut = p.flFrom;
-                if (auto* s = activeSeg (ln)) cut = p.flFrom * std::pow (p.flTo / p.flFrom, progress (*s, now));
+                if (auto* s = activeSeg (ln)) cut = p.flFrom * std::pow (p.flTo / p.flFrom, progress (*s));
                 cut = clampf (cut, 20.0f, 0.45f * (float) sr);
                 const float g = std::tan (kPi * cut / (float) sr);
                 const float k = 2.0f - 1.85f * p.flReso;
@@ -487,7 +535,7 @@ private:
             case fxPitch:
             {
                 float semis = 0.0f;
-                if (auto* s = activeSeg (ln)) semis = p.psFrom + (p.psTo - p.psFrom) * progress (*s, now);
+                if (auto* s = activeSeg (ln)) semis = p.psFrom + (p.psTo - p.psFrom) * progress (*s);
                 const float ratio = std::exp2 (semis / 12.0f);
                 const float G = (float) (0.05 * sr);
                 pitchPhase += (1.0f - ratio) / G;
@@ -509,7 +557,7 @@ private:
             case fxFreqShift:
             {
                 float hz = p.fsFrom;
-                if (auto* s = activeSeg (ln)) hz = p.fsFrom + (p.fsTo - p.fsFrom) * progress (*s, now);
+                if (auto* s = activeSeg (ln)) hz = p.fsFrom + (p.fsTo - p.fsFrom) * progress (*s);
                 fsPhase += hz / (float) sr;
                 fsPhase -= std::floor (fsPhase);
                 const float c = std::cos (2.0f * kPi * fsPhase), sn = std::sin (2.0f * kPi * fsPhase);
@@ -619,7 +667,7 @@ private:
     {
         double ph;
         const int ri = std::clamp (rateIdx, 0, kNumModRates - 1);
-        if (ri == 0) { const Segment* s = activeSeg (ln); ph = s ? progress (*s, now) : 0.0; }
+        if (ri == 0) { const Segment* s = activeSeg (ln); ph = s ? progress (*s) : 0.0; }
         else ph = ppq / kModRateBeats[ri];
         ph += phaseOffset;
         ph -= std::floor (ph);
@@ -656,7 +704,7 @@ private:
     void evalSeg (int lane, Segment& s, const Lane& ln, float inL, float inR, float liveL, float liveR, float& oL, float& oR)
     {
         const double t = (double) (now - s.s0);
-        const double prog = std::min (1.0, t / s.L);
+        const double prog = std::clamp ((ppq - s.startPpq) / s.lenB, 0.0, 1.0);
         const History& h = ln.h;
 
         switch (lane)
@@ -841,6 +889,7 @@ private:
     float mixS = 1, gainS = 1, smoothC = 0.99f;
     Limiter limiter;
     int64_t maxAge = 1 << 18;
+    int arrVersion = -1;
     float phZ[2][42] {}, phLast[2] {};
     SVF phSplit[2], fgSplit[2];
     std::vector<float> flBuf[2];

@@ -1,22 +1,32 @@
-# PsyBass v0.2 - psytrance bass (grafica VB-1 / manga)
+# PsyGlitch v0.4 - timeline (grafica Kykeon)
 
-Synth di basso mono, piu' semplice e piu' preciso. Tutto il motore gira in oversampling 2x.
+Multi-effetto per kick + basso agganciato alla timeline del progetto (Cubase, Ableton Live).
+Non c'e' piu' un pattern che si ripete: i blocchi stanno nelle battute del brano, quindi
+il plugin dura quanto il progetto. Spostando il cursore nel DAW, PsyGlitch suona gli effetti
+che si trovano in quel punto.
 
-## Sezioni
-- STRING (VB-1): corda fisica. Trascina il PLETTRO (pick position) e il PICKUP sul basso disegnato,
-  come nel VB-1. Damper = smorzamento, Waveform = da rotondo a brillante, Volume, Octave.
-- OSC 1 + OSC 2: in somma (Sine, Triangle, Saw, Square, Pulse), Octave, Semi, Fine, Level.
-- SUB OSC: Sine / Triangle / Square, ottava +1 / 0 / -1 / -2, Level. Di default fuori dal filtro (basse pulite).
-- FILTER 24 dB: ladder tarato sul registro del basso (30 Hz - 8 kHz), Env Amt in ottave, Key Track, Drive.
-- FILTER ENV / AMP ENV: tempi da basso (attacco 0-20 ms, decay fino a 0.8/1.5 s, release 2-400 ms),
-  il tempo che imposti e' quello reale (decay e release arrivano a -40 dB esatti).
-- PUNCH: pitch envelope (fino a +24 st, 1-80 ms) e click d'attacco.
-- OUTPUT: glide, legato, velocity, drive, volume. Oscilloscopio agganciato alla nota.
+## Timeline
+- Una riga per effetto. Click su uno spazio vuoto = nuovo blocco (trascina per allungarlo).
+- Trascina un blocco per spostarlo, i bordi per accorciarlo/allungarlo.
+- Doppio click o click destro (Ctrl+click) su un blocco = cancella.
+- Blocchi di effetti diversi nello stesso punto lavorano in serie, dall'alto in basso.
+- SNAP (1 bar ... 1/32, Off), FOLLOW (la vista segue il cursore), zoom con - / + o Cmd + rotella,
+  scorrimento con Shift + rotella o trascinando il righello.
+- RANDOM 4 BAR / +LAYER / CLEAR 4 BAR: lavorano sulle 4 battute dove sta il cursore (o l'inizio della vista).
 
-Fase degli oscillatori sempre azzerata a ogni nota: ogni attacco e' identico, come serve nella psytrance.
+## Automazioni
+- Triangolo a sinistra del nome = apre/chiude le automazioni di quell'effetto.
+- "+ AUTO" = aggiungi un parametro di quell'effetto (ogni effetto ha i suoi). La x lo toglie.
+- Nella riga: click = nuovo punto, trascina i punti, doppio click / click destro = cancella.
+- Dove c'e' un'automazione, il suo valore sostituisce la manopola (che resta il valore base).
+
+## Ableton Live
+VST3 e AU. In Live: Impostazioni > Plug-in > "Usa cartelle di sistema plug-in VST3" (o Audio Units) su On, poi Rescan.
+Funziona con loop, salti del cursore, trasporto fermo (passa il segnale pulito) e buffer di qualsiasi dimensione.
 
 ## Build
-Workflow `.github/workflows/PsyBass_build-mac.yml` (macos-15, arm64): VST3 + AU.
-Dopo il download: `sudo xattr -cr /Library/Audio/Plug-Ins/VST3/PsyBass.vst3`
-(AU: /Library/Audio/Plug-Ins/Components/PsyBass.component)
-Nota: i suoni salvati con la v0.1 non sono compatibili (i parametri sono cambiati).
+Workflow: `.github/workflows/PsyGlitch_build-mac.yml` (macos-15, arm64): produce VST3 e AU.
+- VST3 -> /Library/Audio/Plug-Ins/VST3/   AU -> /Library/Audio/Plug-Ins/Components/
+- poi: sudo xattr -cr sul file installato
+
+Nota: i pattern della v0.3 non vengono convertiti (la v0.4 parte con un break di esempio nelle prime 4 battute).

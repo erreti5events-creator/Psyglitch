@@ -1,5 +1,7 @@
 #include "PsyGlitchProcessor.h"
 #include "PsyGlitchEditor.h"
+#include <cstring>
+#include <cstdio>
 
 using namespace juce;
 
@@ -74,12 +76,7 @@ AudioProcessorValueTreeState::ParameterLayout PsyGlitchProcessor::createLayout()
     addF (l, "mix",     "Mix", 0.0f, 1.0f, 1.0f, fmtPct);
     addF (l, "outDb",   "Output", -24.0f, 6.0f, 0.0f, fmtDb);
     addB (l, "limiter", "Safe Limiter", true);
-    addC (l, "stepDiv", "Step Size", arr (kStepDivNames, 3), 1);
-    l.add (std::make_unique<AudioParameterInt> (ParameterID { "patLen", 1 }, "Pattern Length", 1, kMaxSteps, 16));
-    addC (l, "pattern", "Pattern", { "A", "B", "C", "D" }, 0);
-    addF (l, "chance",  "Chance", 0.0f, 1.0f, 1.0f, fmtPct);
     addF (l, "density", "Random Density", 0.0f, 1.0f, 0.45f, fmtPct);
-    addB (l, "tie",     "Tie Steps", true);
     addC (l, "liveFx",  "Live FX", live, 0);
     addF (l, "xfade",   "Crossfade", 0.5f, 20.0f, 4.0f, fmtMs, 4.0f);
 
@@ -176,18 +173,27 @@ PsyGlitchProcessor::PsyGlitchProcessor()
                           .withOutput ("Output", AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "PARAMS", createLayout())
 {
+    for (auto* prm : getParameters())
+        if (auto* rp = dynamic_cast<RangedAudioParameter*> (prm))
+        {
+            const std::string id = rp->getParameterID().toStdString();
+            rawMap[id] = apvts.getRawParameterValue (rp->getParameterID());
+            paramMap[id] = rp;
+        }
+    for (auto& b : arrBuf) b = std::make_unique<pg::Arrangement>();
+
+    // esempio iniziale: un piccolo break nelle prime 4 battute
     using namespace pg;
-    auto B = [] (int fx) { return 1u << fx; };
-    // A: break classico; B: retrig + shuffle stratificati; C: alieno
-    const uint32_t a[16] = { 0, 0, 0, 0, B (fxRetrig), B (fxRetrig) | B (fxFilter), 0, B (fxShuffle),
-                             0, B (fxGater), B (fxGater) | B (fxPitch), 0, B (fxStretch), B (fxStretch), B (fxTape), B (fxTape) };
-    const uint32_t b[16] = { B (fxRetrig), 0, B (fxRetrig), 0, B (fxShuffle), B (fxShuffle), B (fxShuffle) | B (fxEcho), B (fxShuffle),
-                             B (fxLooper) | B (fxPhaser), B (fxLooper) | B (fxPhaser), B (fxLooper) | B (fxFilter), B (fxLooper) | B (fxFilter),
-                             B (fxRetrig) | B (fxPitch), B (fxRetrig) | B (fxPitch), B (fxTape), B (fxTape) };
-    const uint32_t c[16] = { B (fxFreqShift), B (fxFreqShift), B (fxFlanger), B (fxFlanger), B (fxComb), B (fxComb) | B (fxGater), 0, 0,
-                             B (fxPitch) | B (fxStretch), B (fxPitch) | B (fxStretch), B (fxPitch), B (fxPitch),
-                             B (fxEcho), 0, B (fxFilter) | B (fxReverse), B (fxFilter) | B (fxReverse) };
-    for (int s = 0; s < 16; ++s) { setMask (0, s, a[s]); setMask (1, s, b[s]); setMask (2, s, c[s]); }
+    tl.blocks[fxRetrig]  = { { 3.0, 0.5 }, { 7.5, 0.5 } };
+    tl.blocks[fxShuffle] = { { 11.0, 1.0 } };
+    tl.blocks[fxFilter]  = { { 12.0, 4.0 } };
+    tl.blocks[fxStretch] = { { 14.0, 1.0 } };
+    tl.blocks[fxTape]    = { { 15.0, 1.0 } };
+    tl.blocks[fxFlanger] = { { 4.0, 4.0 } };
+    TimelineModel::Auto a; a.lane = fxFilter; a.param = 0; a.pts = { { 12.0, 0.95f }, { 16.0, 0.35f } };
+    tl.autos.push_back (a);
+    tl.expanded[fxFilter] = true;
+    publish();
 }
 
 bool PsyGlitchProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -204,20 +210,32 @@ void PsyGlitchProcessor::prepareToPlay (double sampleRate, int)
     setLatencySamples (engine.latency());
 }
 
-void PsyGlitchProcessor::readParams()
+//============================================================================== parametri
+float PsyGlitchProcessor::getP (const char* id) const
 {
-    auto v  = [this] (const String& id) { return apvts.getRawParameterValue (id)->load(); };
-    auto iv = [&] (const String& id) { return (int) std::lround (v (id)); };
-    auto bv = [&] (const String& id) { return v (id) > 0.5f; };
-    auto mm = [&] (pg::ModMix& m, const String& pre)
+    for (int i = 0; i < nOverrides; ++i)
+        if (std::strcmp (overrides[i].id, id) == 0) return overrides[i].v;
+    const auto it = rawMap.find (id);
+    return it != rawMap.end() ? it->second->load() : 0.0f;
+}
+
+void PsyGlitchProcessor::readParams (pg::Params& p) const
+{
+    auto v  = [this] (const char* id) { return getP (id); };
+    auto iv = [&] (const char* id) { return (int) std::lround (v (id)); };
+    auto bv = [&] (const char* id) { return v (id) > 0.5f; };
+    auto mm = [&] (pg::ModMix& m, const char* pre)
     {
-        m.fType = iv (pre + "FType"); m.fFreq = v (pre + "FFreq"); m.fQ = v (pre + "FQ");
-        m.mix = v (pre + "Mix"); m.pan = v (pre + "Pan"); m.vol = v (pre + "Vol");
+        char b[24];
+        std::snprintf (b, sizeof (b), "%sFType", pre); m.fType = iv (b);
+        std::snprintf (b, sizeof (b), "%sFFreq", pre); m.fFreq = v (b);
+        std::snprintf (b, sizeof (b), "%sFQ", pre);    m.fQ = v (b);
+        std::snprintf (b, sizeof (b), "%sMix", pre);   m.mix = v (b);
+        std::snprintf (b, sizeof (b), "%sPan", pre);   m.pan = v (b);
+        std::snprintf (b, sizeof (b), "%sVol", pre);   m.vol = v (b);
     };
-    auto& p = params;
     p.mix = v ("mix"); p.outDb = v ("outDb"); p.limiter = bv ("limiter");
-    p.stepDiv = iv ("stepDiv"); p.patLen = iv ("patLen"); p.pattern = iv ("pattern"); p.chance = v ("chance");
-    p.tie = bv ("tie"); p.liveFx = iv ("liveFx"); p.xfadeMs = v ("xfade");
+    p.liveFx = iv ("liveFx"); p.xfadeMs = v ("xfade");
     p.rtMode = iv ("rtMode"); p.rtInit = v ("rtInit"); p.rtFinal = v ("rtFinal"); p.rtTrans = v ("rtTrans");
     p.rtDecay = v ("rtDecay"); p.rtPitch = v ("rtPitch"); mm (p.rtM, "rt");
     p.shMode = iv ("shMode"); p.shMin = v ("shMin"); p.shMax = v ("shMax"); p.shRange = v ("shRange");
@@ -241,10 +259,17 @@ void PsyGlitchProcessor::readParams()
     p.fgWave = iv ("fgWave"); p.fgPhase = v ("fgPhase"); p.fgOffset = v ("fgOffset");
 }
 
+//============================================================================== audio
 void PsyGlitchProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
 {
     ScopedNoDenormals noDenormals;
-    readParams();
+    const int n = buffer.getNumSamples();
+    if (n <= 0) return;
+
+    // nuova versione della timeline? (triple buffer, nessun lock)
+    if (arrMiddle.load (std::memory_order_acquire) & 4)
+        arrFront = arrMiddle.exchange (arrFront, std::memory_order_acq_rel) & 3;
+    const pg::Arrangement* arr = arrBuf[arrFront].get();
 
     double bpm = currentBpm.load(), ppq = 0.0;
     bool playing = false;
@@ -256,82 +281,169 @@ void PsyGlitchProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             playing = pos->getIsPlaying();
         }
     currentBpm = bpm;
+    hostPlaying = playing;
+    const double beatS = 60.0 / jlimit (30.0, 400.0, bpm) * currentSampleRate.load();
 
-    const int n = buffer.getNumSamples();
     float* L = buffer.getWritePointer (0);
-    if (buffer.getNumChannels() > 1)
+    float* R = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : nullptr;
+    if (R == nullptr) { tmpR.assign (L, L + n); R = tmpR.data(); }
+
+    // a pezzi da 64 campioni: le automazioni si aggiornano ~750 volte al secondo
+    const int chunk = arr->nAuto > 0 ? 64 : n;
+    for (int off = 0; off < n; off += chunk)
     {
-        engine.process (L, buffer.getWritePointer (1), n, params, bpm, ppq, playing);
+        const int len = std::min (chunk, n - off);
+        const double cppq = ppq + (double) off / beatS;
+        nOverrides = 0;
+        for (int a = 0; a < arr->nAuto && nOverrides < pg::kMaxAuto; ++a)
+        {
+            const auto& au = arr->autos[a];
+            if (au.n <= 0) continue;
+            const auto& defs = pg::autoParams (au.lane);
+            if (au.param < 0 || au.param >= (int) defs.size()) continue;
+            const auto it = paramMap.find (defs[(size_t) au.param].id);
+            if (it == paramMap.end()) continue;
+            overrides[nOverrides].id = defs[(size_t) au.param].id;
+            overrides[nOverrides].v = it->second->convertFrom0to1 (jlimit (0.0f, 1.0f, pg::evalAuto (au, cppq)));
+            ++nOverrides;
+        }
+        readParams (params);
+        engine.process (L + off, R + off, len, params, bpm, cppq, playing, arr);
     }
-    else
-    {
-        tmpR.assign (L, L + n);
-        engine.process (L, tmpR.data(), n, params, bpm, ppq, playing);
+    nOverrides = 0;
+
+    if (buffer.getNumChannels() == 1)
         for (int i = 0; i < n; ++i) L[i] = 0.5f * (L[i] + tmpR[(size_t) i]);
+}
+
+//============================================================================== timeline
+void PsyGlitchProcessor::normaliseLane (int lane)
+{
+    auto& v = tl.blocks[lane];
+    v.erase (std::remove_if (v.begin(), v.end(), [] (const TimelineModel::Blk& b) { return b.len < 1.0e-3; }), v.end());
+    std::sort (v.begin(), v.end(), [] (const auto& a, const auto& b) { return a.start < b.start; });
+    std::vector<TimelineModel::Blk> out;
+    for (auto& b : v)
+    {
+        if (! out.empty() && b.start <= out.back().start + out.back().len + 1.0e-9)
+            out.back().len = std::max (out.back().len, b.start + b.len - out.back().start);
+        else out.push_back (b);
+    }
+    v = out;
+}
+
+void PsyGlitchProcessor::publish()
+{
+    const ScopedLock sl (tlLock);
+    auto& a = *arrBuf[arrBack];
+    a.version = ++tlVersion;
+    for (int l = 0; l < pg::kNumFx; ++l)
+    {
+        std::vector<TimelineModel::Blk> v = tl.blocks[l];
+        std::sort (v.begin(), v.end(), [] (const auto& x, const auto& y) { return x.start < y.start; });
+        int n = 0;
+        for (auto& b : v)
+        {
+            if (b.len < 1.0e-3) continue;
+            if (n > 0 && b.start <= a.blocks[l][n - 1].start + a.blocks[l][n - 1].len)
+            {
+                auto& last = a.blocks[l][n - 1];
+                last.len = std::max (last.len, b.start + b.len - last.start);
+            }
+            else if (n < pg::kMaxBlocks) a.blocks[l][n++] = { b.start, b.len };
+        }
+        a.nBlocks[l] = n;
+    }
+    a.nAuto = 0;
+    for (auto& au : tl.autos)
+    {
+        if (a.nAuto >= pg::kMaxAuto) break;
+        auto& d = a.autos[a.nAuto++];
+        d.lane = au.lane; d.param = au.param;
+        auto pts = au.pts;
+        std::sort (pts.begin(), pts.end(), [] (const auto& x, const auto& y) { return x.beat < y.beat; });
+        d.n = std::min ((int) pts.size(), pg::kMaxPts);
+        for (int i = 0; i < d.n; ++i) d.pts[i] = pts[(size_t) i];
+    }
+    arrBack = arrMiddle.exchange (arrBack | 4, std::memory_order_acq_rel) & 3;
+}
+
+void PsyGlitchProcessor::clearRange (double s, double len)
+{
+    const ScopedLock sl (tlLock);
+    const double e = s + len;
+    for (auto& v : tl.blocks)
+    {
+        std::vector<TimelineModel::Blk> out;
+        for (auto& b : v)
+        {
+            const double bs = b.start, be = b.start + b.len;
+            if (be <= s || bs >= e) { out.push_back (b); continue; }
+            if (bs < s) out.push_back ({ bs, s - bs });
+            if (be > e) out.push_back ({ e, be - e });
+        }
+        v = out;
     }
 }
 
-//==============================================================================
-int PsyGlitchProcessor::currentPattern() const
-{
-    return jlimit (0, pg::kNumPatterns - 1, (int) std::lround (apvts.getRawParameterValue ("pattern")->load()));
-}
-int PsyGlitchProcessor::patternLength() const
-{
-    return jlimit (1, pg::kMaxSteps, (int) std::lround (apvts.getRawParameterValue ("patLen")->load()));
-}
-
-void PsyGlitchProcessor::clearPattern (int pat)
-{
-    for (int s = 0; s < pg::kMaxSteps; ++s) setMask (pat, s, 0u);
-}
-
-void PsyGlitchProcessor::copyPattern (int from, int to)
-{
-    for (int s = 0; s < pg::kMaxSteps; ++s) setMask (to, s, getMask (from, s));
-}
-
-// RANDOM: un effetto alla volta. LAYER: aggiunge un altro strato sopra (piu' effetti insieme)
-void PsyGlitchProcessor::randomizePattern (int pat, bool addLayer)
+// RANDOM: un effetto alla volta sulla griglia da 1/16. LAYER: aggiunge uno strato sopra.
+void PsyGlitchProcessor::randomizeRange (double start, double len, bool addLayer)
 {
     using namespace pg;
     const float weights[kNumFx] = { 3.0f, 2.5f, 1.6f, 1.0f, 1.2f, 1.2f, 1.5f, 1.2f, 0.9f, 0.7f, 0.6f, 0.8f, 0.9f, 0.5f };
     float total = 0.0f;
     for (float w : weights) total += w;
     const float density = apvts.getRawParameterValue ("density")->load();
-    const int len = patternLength();
-
-    if (! addLayer) clearPattern (pat);
+    if (! addLayer) clearRange (start, len);
+    const ScopedLock sl (tlLock);
+    const int steps = (int) std::round (len / 0.25);
     int s = 0;
-    while (s < len)
+    while (s < steps)
     {
         if (random.nextFloat() < density)
         {
             float r = random.nextFloat() * total;
             int fx = 0;
             while (fx < kNumFx - 1 && r > weights[fx]) { r -= weights[fx]; ++fx; }
-            const int run = 1 + (random.nextFloat() < 0.5f ? random.nextInt (3) : 0);
-            for (int k = 0; k < run && s < len; ++k)
-            {
-                if (addLayer) setStep (pat, s, fx, true);
-                else setMask (pat, s, 1u << fx);
-                ++s;
-            }
+            const int run = std::min (steps - s, 1 + (random.nextFloat() < 0.5f ? random.nextInt (3) : 0));
+            tl.blocks[fx].push_back ({ start + s * 0.25, run * 0.25 });
+            s += run;
         }
         else ++s;
     }
+    for (int l = 0; l < kNumFx; ++l) normaliseLane (l);
 }
 
-//==============================================================================
+//============================================================================== stato
 void PsyGlitchProcessor::getStateInformation (MemoryBlock& destData)
 {
     auto state = apvts.copyState();
-    state.setProperty ("fmt", 3, nullptr);
-    for (int p = 0; p < pg::kNumPatterns; ++p)
+    state.setProperty ("fmt", 4, nullptr);
     {
-        StringArray steps;
-        for (int s = 0; s < pg::kMaxSteps; ++s) steps.add (String ((int) getMask (p, s)));
-        state.setProperty ("mask" + String (p), steps.joinIntoString (","), nullptr);
+        const ScopedLock sl (tlLock);
+        ValueTree t ("TIMELINE");
+        for (int l = 0; l < pg::kNumFx; ++l)
+        {
+            String s;
+            for (auto& b : tl.blocks[l]) s << String (b.start, 6) << ":" << String (b.len, 6) << ";";
+            t.setProperty ("lane" + String (l), s, nullptr);
+            t.setProperty ("exp" + String (l), tl.expanded[l], nullptr);
+        }
+        for (auto& au : tl.autos)
+        {
+            ValueTree a ("AUTO");
+            a.setProperty ("lane", au.lane, nullptr);
+            a.setProperty ("param", au.param, nullptr);
+            String s;
+            for (auto& pt : au.pts) s << String (pt.beat, 6) << ":" << String (pt.v, 5) << ";";
+            a.setProperty ("pts", s, nullptr);
+            t.appendChild (a, nullptr);
+        }
+        t.setProperty ("viewStart", tl.viewStart, nullptr);
+        t.setProperty ("ppb", tl.ppb, nullptr);
+        t.setProperty ("snap", tl.snap, nullptr);
+        t.setProperty ("follow", tl.follow, nullptr);
+        state.appendChild (t, nullptr);
     }
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
@@ -343,21 +455,42 @@ void PsyGlitchProcessor::setStateInformation (const void* data, int sizeInBytes)
         if (xml->hasTagName (apvts.state.getType()))
         {
             auto vt = ValueTree::fromXml (*xml);
-            const bool oldFormat = (int) vt.getProperty ("fmt", 2) < 3; // v0.2: Echo era la lane 11
-            for (int p = 0; p < pg::kNumPatterns; ++p)
+            auto t = vt.getChildWithName ("TIMELINE");
+            if (t.isValid())
             {
-                const auto str = vt.getProperty ("mask" + String (p)).toString();
-                if (str.isEmpty()) continue;
-                StringArray steps;
-                steps.addTokens (str, ",", "");
-                for (int s = 0; s < pg::kMaxSteps && s < steps.size(); ++s)
+                const ScopedLock sl (tlLock);
+                for (int l = 0; l < pg::kNumFx; ++l)
                 {
-                    uint32_t m = (uint32_t) steps[s].getIntValue();
-                    if (oldFormat && ((m >> 11) & 1u)) m = (m & ~(1u << 11)) | (1u << pg::fxEcho);
-                    setMask (p, s, m & ((1u << pg::kNumFx) - 1u));
+                    tl.blocks[l].clear();
+                    StringArray items; items.addTokens (t.getProperty ("lane" + String (l)).toString(), ";", "");
+                    for (auto& it : items)
+                        if (it.containsChar (':'))
+                            tl.blocks[l].push_back ({ it.upToFirstOccurrenceOf (":", false, false).getDoubleValue(),
+                                                      it.fromFirstOccurrenceOf (":", false, false).getDoubleValue() });
+                    tl.expanded[l] = (bool) t.getProperty ("exp" + String (l), false);
                 }
+                tl.autos.clear();
+                for (auto a : t)
+                    if (a.hasType ("AUTO"))
+                    {
+                        TimelineModel::Auto au;
+                        au.lane = jlimit (0, pg::kNumFx - 1, (int) a.getProperty ("lane", 0));
+                        au.param = (int) a.getProperty ("param", 0);
+                        StringArray items; items.addTokens (a.getProperty ("pts").toString(), ";", "");
+                        for (auto& it : items)
+                            if (it.containsChar (':'))
+                                au.pts.push_back ({ it.upToFirstOccurrenceOf (":", false, false).getDoubleValue(),
+                                                    (float) it.fromFirstOccurrenceOf (":", false, false).getDoubleValue() });
+                        tl.autos.push_back (au);
+                    }
+                tl.viewStart = (double) t.getProperty ("viewStart", 0.0);
+                tl.ppb = (double) t.getProperty ("ppb", 36.0);
+                tl.snap = (int) t.getProperty ("snap", 4);
+                tl.follow = (bool) t.getProperty ("follow", true);
+                vt.removeChild (t, nullptr);
             }
             apvts.replaceState (vt);
+            publish();
         }
 }
 

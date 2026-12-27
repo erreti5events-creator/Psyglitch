@@ -1,6 +1,22 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <unordered_map>
+#include <string>
 #include "PsyGlitchDSP.h"
+#include "PsyGlitchAutoParams.h"
+
+// Modello della timeline (vive sul thread della GUI; l'audio legge solo le copie pubblicate)
+struct TimelineModel
+{
+    struct Blk { double start = 0, len = 1; };
+    struct Auto { int lane = 0, param = 0; std::vector<pg::APt> pts; };
+    std::vector<Blk> blocks[pg::kNumFx];
+    std::vector<Auto> autos;
+    bool expanded[pg::kNumFx] {};
+    double viewStart = 0.0, ppb = 36.0; // pixel per quarto
+    int snap = 4;                       // indice nella tabella degli snap
+    bool follow = true;
+};
 
 class PsyGlitchProcessor : public juce::AudioProcessor
 {
@@ -34,31 +50,42 @@ public:
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
-    // pattern
-    bool getStep (int pat, int step, int lane) const { return (engine.pattern[pat][step].load() >> lane) & 1u; }
-    void setStep (int pat, int step, int lane, bool on)
-    {
-        auto& a = engine.pattern[pat][step];
-        const uint32_t bit = 1u << lane;
-        a.store (on ? (a.load() | bit) : (a.load() & ~bit));
-    }
-    uint32_t getMask (int pat, int step) const { return engine.pattern[pat][step].load(); }
-    void setMask (int pat, int step, uint32_t m) { engine.pattern[pat][step].store (m); }
-    void clearPattern (int pat);
-    void randomizePattern (int pat, bool addLayer);
-    void copyPattern (int from, int to);
-    int  currentPattern() const;
-    int  patternLength() const;
+    // ---- timeline (solo thread della GUI)
+    TimelineModel& model() { return tl; }
+    juce::CriticalSection& modelLock() { return tlLock; }
+    void publish();                                   // invia il modello all'audio (senza lock nell'audio)
+    void normaliseLane (int lane);                    // ordina e unisce i blocchi sovrapposti
+    void randomizeRange (double startBeat, double lenBeats, bool addLayer);
+    void clearRange (double startBeat, double lenBeats);
 
     juce::AudioProcessorValueTreeState apvts;
     pg::Engine engine;
     std::atomic<double> currentSampleRate { 44100.0 }, currentBpm { 145.0 };
+    std::atomic<bool> hostPlaying { false };
 
 private:
-    void readParams();
+    float getP (const char* id) const;
+    void readParams (pg::Params& p) const;
+
     pg::Params params;
     juce::Random random;
     std::vector<float> tmpR;
+
+    TimelineModel tl;
+    juce::CriticalSection tlLock;
+    int tlVersion = 0;
+
+    // triple buffer lock-free GUI -> audio
+    std::unique_ptr<pg::Arrangement> arrBuf[3];
+    std::atomic<int> arrMiddle { 1 };   // indice | 4 = nuovo dato
+    int arrFront = 0, arrBack = 2;
+
+    // accesso veloce ai parametri (niente allocazioni nell'audio)
+    std::unordered_map<std::string, std::atomic<float>*> rawMap;
+    std::unordered_map<std::string, juce::RangedAudioParameter*> paramMap;
+    struct Override { const char* id = nullptr; float v = 0; };
+    Override overrides[pg::kMaxAuto];
+    int nOverrides = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PsyGlitchProcessor)
 };
